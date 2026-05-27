@@ -1,5 +1,10 @@
 """
 Timeline Editor — drag scene order, set duration overrides, re-export.
+
+Enhanced with:
+- Undo/Redo via ClipManagerHeadless (50-step snapshot stack)
+- Scene auto-detection via PySceneDetect (requires scenedetect[opencv])
+- Agent-driven scene analysis via Professor AI + VideoEditingAgent
 """
 
 import json
@@ -13,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.database import get_all_courses, get_modules, get_lectures
 from core.ui_mode import require_ui_mode
+from core.clip_manager_headless import ClipManagerHeadless
 from media.output_paths import resolve_full_video_path
 from ui.theme import inject_theme, gf_header, section_divider, play_sfx, help_button
 
@@ -71,13 +77,77 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Session state for editable scene list
+# Session state for editable scene list backed by ClipManagerHeadless
 state_key = f"scenes_{lec_row['id']}"
+mgr_key = f"clip_mgr_{lec_row['id']}"
+
 if state_key not in st.session_state or st.button("Reset to Original"):
     st.session_state[state_key] = [dict(s) for s in scenes]
+    st.session_state[mgr_key] = ClipManagerHeadless()
+    st.session_state[mgr_key].load(scenes)
 
-editable = st.session_state[state_key]
+clip_mgr: ClipManagerHeadless = st.session_state[mgr_key]
+editable = clip_mgr.clips
 n = len(editable)
+
+# ─── Undo / Redo bar ─────────────────────────────────────────────────────────
+undo_col, redo_col, detect_col, agent_col = st.columns([1, 1, 2, 2])
+with undo_col:
+    if st.button("↩ Undo", disabled=not clip_mgr.can_undo, use_container_width=True):
+        clip_mgr.undo()
+        st.rerun()
+with redo_col:
+    if st.button("↪ Redo", disabled=not clip_mgr.can_redo, use_container_width=True):
+        clip_mgr.redo()
+        st.rerun()
+with detect_col:
+    if st.button("🔍 Auto-Detect Scene Cuts", use_container_width=True,
+                 help="Uses PySceneDetect (requires scenedetect[opencv])"):
+        rendered_path = resolve_full_video_path(lec_data, EXPORT_DIR)
+        if rendered_path and rendered_path.exists():
+            try:
+                from core.scene_detector_adapter import detect_lecture_scenes
+                with st.spinner("Detecting scenes…"):
+                    detected = detect_lecture_scenes(str(rendered_path))
+                clip_mgr.load(detected)
+                play_sfx("collect")
+                st.success(f"Found {len(detected)} scenes automatically.")
+                st.rerun()
+            except ImportError:
+                st.warning("Install `scenedetect[opencv]` to enable auto-detection.")
+            except Exception as e:
+                st.error(f"Scene detection failed: {e}")
+        else:
+            st.warning("Render the lecture first to enable auto scene detection.")
+with agent_col:
+    if st.button("🤖 AI Scene Analysis", use_container_width=True,
+                 help="Professor AI suggests cuts, reordering, and titles"):
+        if clip_mgr.clips:
+            try:
+                from llm.providers import cfg_from_settings
+                from llm.video_editing_agent import VideoEditingAgent
+                cfg = cfg_from_settings()
+                agent = VideoEditingAgent(cfg)
+                with st.spinner("Professor AI is analysing scenes…"):
+                    suggestions = agent.analyze_scenes(
+                        clip_mgr.clips,
+                        lecture_title=lec_data.get("title", ""),
+                        course_title=lec_data.get("course_title", ""),
+                    )
+                summary = agent.apply_suggestions(clip_mgr, suggestions)
+                play_sfx("success")
+                st.success(
+                    f"AI applied: {summary['cuts_applied']} cuts, "
+                    f"{'reordered' if summary['reordered'] else 'order unchanged'}, "
+                    f"{summary['titles_set']} titles updated."
+                )
+                if suggestions.get("reasoning"):
+                    st.caption(f"Reasoning: {suggestions['reasoning']}")
+                st.rerun()
+            except Exception as e:
+                st.error(f"AI analysis failed: {e}")
+        else:
+            st.warning("No scenes to analyse.")
 
 for i, scene in enumerate(editable):
     with st.container():
@@ -102,13 +172,11 @@ for i, scene in enumerate(editable):
             btn_col = st.container()
             if i > 0:
                 if btn_col.button("^", key=f"up_{state_key}_{i}", help="Move up"):
-                    editable[i], editable[i-1] = editable[i-1], editable[i]
-                    st.session_state[state_key] = editable
+                    clip_mgr.move_up(i)
                     st.rerun()
             if i < n-1:
                 if btn_col.button("v", key=f"dn_{state_key}_{i}", help="Move down"):
-                    editable[i], editable[i+1] = editable[i+1], editable[i]
-                    st.session_state[state_key] = editable
+                    clip_mgr.move_down(i)
                     st.rerun()
 
 section_divider("Render with Edits")

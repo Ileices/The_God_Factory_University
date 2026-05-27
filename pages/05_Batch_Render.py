@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 from core.database import get_all_courses, get_modules, get_lectures, get_setting, save_setting
 from core.ui_mode import require_ui_mode
 from ui.theme import inject_theme, gf_header, section_divider, play_sfx, help_button
+from ui.progress_ux import ETAProgressTracker
 
 inject_theme()
 require_ui_mode(("builder", "operator"), "Batch Render")
@@ -173,6 +174,8 @@ if "render_state" not in st.session_state:
     st.session_state["render_state"] = "idle"
     st.session_state["render_log"] = []
     st.session_state["render_progress"] = 0
+    st.session_state["render_eta"] = None
+    st.session_state["render_tip"] = ""
 
 START_KEY = "batch_start"
 
@@ -180,8 +183,12 @@ def do_batch_render(queue_snapshot, fps, res_w, res_h, do_enrich=False):
     from media.video.encoder import render_lecture
     log = []
     total = len(queue_snapshot)
+    tracker = ETAProgressTracker(total=total)
+    st.session_state["render_tip"] = tracker.tip()
 
     for idx, item in enumerate(queue_snapshot):
+        if st.session_state.get("render_state") != "running":
+            break  # abort requested
         lec_row = item["lecture"]
         lec_data = json.loads(lec_row["data"] or "{}")
         lec_data.setdefault("lecture_id", lec_row["id"])
@@ -229,8 +236,12 @@ def do_batch_render(queue_snapshot, fps, res_w, res_h, do_enrich=False):
             log.append(f"[OK]  {lec_row['title']}")
         except Exception as e:
             log.append(f"[ERR] {lec_row['title']}: {e}")
-        st.session_state["render_progress"] = (idx + 1) / total
+        tracker.tick()
+        st.session_state["render_progress"] = tracker.fraction
+        st.session_state["render_eta"] = tracker.format_eta()
         st.session_state["render_log"] = log[:]
+        if tracker.done % 3 == 0:
+            st.session_state["render_tip"] = tracker.tip()
     st.session_state["render_state"] = "done"
     st.session_state["render_log"] = log
 
@@ -242,6 +253,7 @@ if st.session_state["render_state"] == "idle":
             st.session_state["render_state"] = "running"
             st.session_state["render_log"] = []
             st.session_state["render_progress"] = 0
+            st.session_state["render_eta"] = None
             t = threading.Thread(target=do_batch_render, args=(queue, fps, res_w, res_h, enrich_before), daemon=True)
             t.start()
             play_sfx("collect")
@@ -249,7 +261,11 @@ if st.session_state["render_state"] == "idle":
 
 if st.session_state["render_state"] == "running":
     prog = st.session_state["render_progress"]
-    st.progress(prog, text=f"Rendering... {int(prog*100)}%")
+    eta = st.session_state.get("render_eta") or "Calculating…"
+    tip = st.session_state.get("render_tip", "")
+    st.progress(prog, text=f"Rendering… {int(prog*100)}%  —  {eta}")
+    if tip:
+        st.info(tip)
     log_text = "\n".join(st.session_state["render_log"][-20:])
     if log_text:
         st.code(log_text, language="bash")

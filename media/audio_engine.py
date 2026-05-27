@@ -119,6 +119,65 @@ def audio_duration(path: Path) -> float:
             return 30.0
 
 
+def synth_tts_with_timing(
+    text: str,
+    out_path: Path,
+    voice_id: str = "en-US-AriaNeural",
+    rate: str = "+0%",
+    pitch: str = "+0Hz",
+) -> tuple[Path, list[dict]]:
+    """
+    Synthesize speech AND capture word-level timing data for caption export.
+
+    Returns:
+        (audio_path, word_boundaries)
+        word_boundaries: list of {"word": str, "offset_ms": int, "duration_ms": int}
+
+    Boundary data can be passed directly to CaptionExporter.from_word_boundaries()
+    to produce aligned .vtt / .srt files.
+
+    Falls back to synth_tts() with empty boundaries if edge-TTS is unavailable.
+    """
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    boundaries: list[dict] = []
+
+    try:
+        import edge_tts
+
+        async def _run_with_boundaries():
+            communicate = edge_tts.Communicate(text, voice_id, rate=rate, pitch=pitch)
+            audio_chunks: list[bytes] = []
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_chunks.append(chunk["data"])
+                elif chunk["type"] == "WordBoundary":
+                    boundaries.append({
+                        "word": chunk.get("text", ""),
+                        "offset_ms": chunk.get("offset", 0) // 10_000,  # 100ns → ms
+                        "duration_ms": chunk.get("duration", 0) // 10_000,
+                    })
+            out_path.write_bytes(b"".join(audio_chunks))
+
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor() as pool:
+                    pool.submit(asyncio.run, _run_with_boundaries()).result()
+            else:
+                loop.run_until_complete(_run_with_boundaries())
+        except RuntimeError:
+            asyncio.run(_run_with_boundaries())
+
+        if out_path.exists() and out_path.stat().st_size > 1000:
+            return out_path, boundaries
+    except Exception:
+        pass
+
+    # Fallback: synthesize without timing data
+    return synth_tts(text, out_path, voice_id, rate, pitch), []
+
+
 # ─── Binaural beats ───────────────────────────────────────────────────────────
 
 def generate_binaural(duration_s: float, preset: str = "gamma_40hz", volume: float = 0.18) -> np.ndarray:
