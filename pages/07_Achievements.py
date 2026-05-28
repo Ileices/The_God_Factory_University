@@ -53,13 +53,20 @@ LEVELS = [
 for i, (xp_req, name, colour) in enumerate(LEVELS):
     unlocked = total_xp >= xp_req
     is_current = level == i
-    marker = "[ CURRENT ]" if is_current else ("[ UNLOCKED ]" if unlocked else "[ LOCKED ]")
-    text_colour = colour if unlocked else "#303050"
+    bg = "#18181b" if is_current else "transparent"
+    border_style = f"border-left:3px solid {colour};" if is_current else "border-left:3px solid #27272a;"
+    text_colour = colour if unlocked else "#3f3f46"
+    marker_bg = colour if is_current else ("#27272a" if unlocked else "#1c1c1e")
     st.markdown(
-        f"<div style='font-family:monospace;margin:2px 0;"
-        f"{"background:#0e1230;border-left:3px solid " + colour + ";padding:4px 8px;" if is_current else "padding:4px 8px;"}'>"
-        f"<span style='color:{text_colour};font-weight:{"bold" if is_current else "normal"};'>"
-        f"Lv {i:2d}  {name:<14}  {xp_req:>6} XP  {marker}</span></div>",
+        f"<div style='background:{bg};{border_style}border-radius:0.5rem;"
+        f"padding:8px 14px;margin:3px 0;display:flex;align-items:center;gap:12px;'>"
+        f"<span style='background:{marker_bg};border-radius:9999px;width:8px;height:8px;"
+        f"display:inline-block;flex-shrink:0;'></span>"
+        f"<span style='color:{text_colour};font-size:0.75rem;font-weight:600;width:32px;'>Lv {i}</span>"
+        f"<span style='color:{text_colour};font-size:0.8rem;font-weight:{'600' if is_current else '400'};flex:1;'>{name}</span>"
+        f"<span style='color:#52525b;font-size:0.7rem;'>{xp_req:,} XP</span>"
+        f"{'<span style=\"background:#ffd700;color:#09090b;border-radius:9999px;padding:1px 8px;font-size:0.65rem;font-weight:700;margin-left:4px;\">CURRENT</span>' if is_current else ''}"
+        f"</div>",
         unsafe_allow_html=True,
     )
 
@@ -105,15 +112,18 @@ for i, badge in enumerate(filtered):
 section_divider("XP History")
 history = get_xp_history(50)
 if history:
+    import datetime
     for ev in history:
-        import datetime
         ts = datetime.datetime.fromtimestamp(ev["occurred_at"]).strftime("%Y-%m-%d %H:%M")
         st.markdown(
-            f"<span style='font-family:monospace;color:#606080;font-size:0.82rem;'>"
-            f"{ts}  </span>"
-            f"<span style='font-family:monospace;color:#ffd700;'>"
-            f"+{ev['xp_gained']:>5} XP  </span>"
-            f"<span style='font-family:monospace;color:#a0a0c0;'>{ev['description']}</span>",
+            f"<div style='display:flex;align-items:center;gap:12px;padding:6px 0;"
+            f"border-bottom:1px solid #27272a;'>"
+            f"<span style='color:#52525b;font-size:0.75rem;white-space:nowrap;'>{ts}</span>"
+            f"<span style='background:#78350f;color:#fbbf24;border-radius:9999px;"
+            f"padding:2px 8px;font-size:0.7rem;font-weight:600;white-space:nowrap;'>"
+            f"+{ev['xp_gained']} XP</span>"
+            f"<span style='color:#a1a1aa;font-size:0.8rem;'>{ev['description']}</span>"
+            f"</div>",
             unsafe_allow_html=True,
         )
 else:

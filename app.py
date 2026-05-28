@@ -29,6 +29,7 @@ from core.tts_config import get_tts_settings
 from ui.theme import (
     inject_theme, gf_header, section_divider,
     xp_bar, level_badge, stat_card, help_button,
+    shadcn_metric, shadcn_badge, shadcn_progress_bar,
 )
 
 inject_theme()
@@ -154,24 +155,24 @@ section_divider("Status")
 help_button("xp-and-levels")
 c1, c2, c3, c4 = st.columns(4)
 with c1:
-    stat_card("Courses", str(len(courses)), colour="#00d4ff")
+    shadcn_metric("Courses", str(len(courses)), key="dash_courses")
 with c2:
-    stat_card("Lectures Done", str(completed), colour="#ffd700")
+    shadcn_metric("Lectures Done", str(completed), key="dash_lectures")
 with c3:
-    stat_card("Total XP", f"{xp_total:,}", colour="#40dc80")
+    shadcn_metric("Total XP", f"{xp_total:,}", key="dash_xp")
 with c4:
-    stat_card("Rank", level_title, colour="#b8b8d0")
+    shadcn_metric("Rank", level_title, key="dash_rank")
 
 w1, w2, w3, w4 = st.columns(4)
 with w1:
-    stat_card("Verified Credits", f"{academic_summary['official_credits']:.2f}", colour="#40dc80")
+    shadcn_metric("Verified Credits", f"{academic_summary['official_credits']:.2f}", key="dash_credits")
 with w2:
-    stat_card("Study Hours", f"{world_state['study_hours']:.1f}", colour="#00d4ff")
+    shadcn_metric("Study Hours", f"{world_state['study_hours']:.1f}", key="dash_hours")
 with w3:
     idle_days = world_state.get("idle_days")
-    stat_card("Idle Days", f"{idle_days:.2f}" if idle_days is not None else "--", colour="#e04040")
+    shadcn_metric("Idle Days", f"{idle_days:.2f}" if idle_days is not None else "--", key="dash_idle")
 with w4:
-    stat_card("Active Days", str(world_state.get("active_days", 0)), colour="#ffd700")
+    shadcn_metric("Active Days", str(world_state.get("active_days", 0)), key="dash_active")
 
 st.caption(
     f"Professor world state: enrolled {world_state['days_enrolled']} days | "
@@ -197,9 +198,22 @@ if get_setting("quests_enabled", "1") == "1":
         section_divider("Weekly Quests")
         for q in quests:
             pct = int(q["progress"] / max(q["target"], 1) * 100)
-            icon = "[*]" if q["completed"] else "[>]"
-            st.markdown(f"{icon} **{q['title']}** — {q['progress']}/{q['target']}  (+{q['xp_reward']} XP)")
-            st.progress(min(pct, 100))
+            status_col = "#22c55e" if q["completed"] else "#fbbf24"
+            st.markdown(
+                f"<div style='background:#18181b;border:1px solid #27272a;"
+                f"border-radius:0.5rem;padding:12px 16px;margin:4px 0;'>"
+                f"<div style='display:flex;justify-content:space-between;margin-bottom:6px;'>"
+                f"<span style='color:#fafafa;font-size:0.875rem;font-weight:500;'>{q['title']}</span>"
+                f"<span style='color:{status_col};font-size:0.75rem;font-weight:600;'>+{q['xp_reward']} XP</span>"
+                f"</div>"
+                f"<div style='display:flex;align-items:center;gap:8px;'>"
+                f"<div style='flex:1;background:#27272a;border-radius:9999px;height:5px;'>"
+                f"<div style='background:linear-gradient(90deg,#00d4ff,#ffd700);border-radius:9999px;"
+                f"height:5px;width:{min(pct,100)}%;'></div></div>"
+                f"<span style='color:#a1a1aa;font-size:0.7rem;white-space:nowrap;'>{q['progress']}/{q['target']}</span>"
+                f"</div></div>",
+                unsafe_allow_html=True,
+            )
 
 section_divider("Quick Start")
 st.markdown(
@@ -308,11 +322,15 @@ if not courses:
 else:
     for course in courses[:8]:
         st.markdown(
-            f"<div style='background:#0e1230;border-left:3px solid #00d4ff;"
-            f"padding:8px 16px;margin:4px 0;font-family:monospace;'>"
-            f"<span style='color:#00d4ff;'>{course['id']}</span>"
-            f"<span style='color:#b8b8d0;margin-left:12px;'>{course['title']}</span>"
-            f"<span style='color:#ffd700;margin-left:12px;'> {course['credits']} cr</span>"
+            f"<div style='background:#18181b;border:1px solid #27272a;border-radius:0.5rem;"
+            f"padding:10px 16px;margin:4px 0;display:flex;align-items:center;gap:12px;'>"
+            f"<div style='width:3px;height:32px;background:#00d4ff;border-radius:9999px;'></div>"
+            f"<div style='flex:1;'>"
+            f"<span style='color:#fafafa;font-size:0.875rem;font-weight:500;'>{course['title']}</span>"
+            f"<span style='color:#a1a1aa;font-size:0.75rem;margin-left:8px;'>{course['id']}</span>"
+            f"</div>"
+            f"<span style='background:#78350f;color:#fbbf24;border-radius:9999px;"
+            f"padding:2px 10px;font-size:0.7rem;font-weight:600;'>{course['credits']} cr</span>"
             f"</div>",
             unsafe_allow_html=True,
         )
