@@ -6,6 +6,7 @@ when available. Falls back to local Fernet/base64 for standalone University use.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ _KEY_FILE = Path(__file__).resolve().parent.parent / ".secret_key"
 # Phase 3: try AIOSIO vault first
 _AIOSIO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 if str(_AIOSIO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_AIOSIO_ROOT))
+    sys.path.append(str(_AIOSIO_ROOT))  # last: never shadows the University's own modules
 
 try:
     from secrets_manager import get_secret, set_secret, vault_exists
@@ -44,9 +45,14 @@ def _get_or_create_key() -> bytes:
 def encrypt(plaintext: str) -> str:
     if not plaintext:
         return ""
-    # Phase 3: store in AIOSIO vault if available
+    # Phase 3: store in the AIOSIO vault if available. Only a reference goes into the database, never the secret itself.
     if _HAS_AIOSIO_VAULT:
-        return "VAULT:" + plaintext  # indicator that it's in vault; actual value in vault
+        name = "gfu_" + hashlib.sha256(plaintext.encode()).hexdigest()[:16]
+        try:
+            set_secret(name, plaintext)
+            return "VAULT:" + name
+        except Exception:
+            pass  # fall through to local encryption
     if _HAS_FERNET:
         key = _get_or_create_key()
         f = Fernet(key)
@@ -60,10 +66,8 @@ def decrypt(ciphertext: str) -> str:
         return ""
     # Phase 3: AIOSIO vault lookup
     if ciphertext.startswith("VAULT:"):
-        val = ciphertext[6:]
-        # Try to get from vault using the value as a key name
-        vault_val = get_secret(val)
-        return vault_val if vault_val else val
+        # The value after VAULT: is the name the secret is kept under in the vault
+        return get_secret(ciphertext[6:]) or ""
     if ciphertext.startswith("ENC:"):
         if _HAS_FERNET:
             key = _get_or_create_key()
