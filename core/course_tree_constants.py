@@ -49,7 +49,7 @@ def create_tables(tx_func) -> None:
                 min_gpa         REAL DEFAULT 3.0,
                 min_hours       REAL DEFAULT 0,
                 category        TEXT DEFAULT 'academic',
-                created_at      REAL DEFAULT (unixepoch())
+                created_at      REAL DEFAULT (strftime('%s','now'))
             );
 
             CREATE TABLE IF NOT EXISTS qualification_progress (
@@ -58,7 +58,7 @@ def create_tables(tx_func) -> None:
                 status          TEXT DEFAULT 'locked',
                 progress_pct    REAL DEFAULT 0,
                 earned_at       REAL,
-                updated_at      REAL DEFAULT (unixepoch()),
+                updated_at      REAL DEFAULT (strftime('%s','now')),
                 FOREIGN KEY (benchmark_id) REFERENCES competency_benchmarks(id) ON DELETE CASCADE,
                 UNIQUE(benchmark_id)
             );
@@ -69,7 +69,7 @@ def create_tables(tx_func) -> None:
                 hours           REAL NOT NULL,
                 activity_type   TEXT DEFAULT 'study',
                 notes           TEXT,
-                logged_at       REAL DEFAULT (unixepoch())
+                logged_at       REAL DEFAULT (strftime('%s','now'))
             );
 
             CREATE TABLE IF NOT EXISTS competency_scores (
@@ -79,7 +79,7 @@ def create_tables(tx_func) -> None:
                 score           REAL DEFAULT 0,
                 max_score       REAL DEFAULT 100,
                 assessment_id   TEXT,
-                updated_at      REAL DEFAULT (unixepoch()),
+                updated_at      REAL DEFAULT (strftime('%s','now')),
                 UNIQUE(course_id, blooms_level, assessment_id)
             );
         """)

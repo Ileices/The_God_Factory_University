@@ -140,12 +140,13 @@ from core.course_tree import (
     get_benchmark_comparison as _get_benchmark_comparison_raw,
 )
 from core.db_shims import make_shims
+from core.sqlite_compat import connect_database
 
 DB_PATH = Path(__file__).resolve().parent.parent / "university.db"
 
 
 def _conn() -> sqlite3.Connection:
-    con = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    con = connect_database(DB_PATH, check_same_thread=False)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.row_factory = sqlite3.Row
@@ -183,7 +184,7 @@ def init_db() -> None:
             credit_hours REAL DEFAULT 0,
             is_jargon_course INTEGER DEFAULT 0,
             jargon      TEXT,
-            created_at  REAL DEFAULT (unixepoch())
+            created_at  REAL DEFAULT (strftime('%s','now'))
         );
 
         CREATE TABLE IF NOT EXISTS modules (
@@ -242,7 +243,7 @@ def init_db() -> None:
             event_type  TEXT,
             xp_gained   INTEGER DEFAULT 0,
             description TEXT,
-            occurred_at REAL DEFAULT (unixepoch())
+            occurred_at REAL DEFAULT (strftime('%s','now'))
         );
 
         CREATE TABLE IF NOT EXISTS achievements (
@@ -259,7 +260,7 @@ def init_db() -> None:
             session_id  TEXT,
             role        TEXT,
             content     TEXT,
-            occurred_at REAL DEFAULT (unixepoch())
+            occurred_at REAL DEFAULT (strftime('%s','now'))
         );
 
         CREATE TABLE IF NOT EXISTS llm_generated (
@@ -267,7 +268,7 @@ def init_db() -> None:
             content     TEXT,
             type        TEXT,
             imported    INTEGER DEFAULT 0,
-            created_at  REAL DEFAULT (unixepoch())
+            created_at  REAL DEFAULT (strftime('%s','now'))
         );
 
         CREATE TABLE IF NOT EXISTS settings (
@@ -322,7 +323,7 @@ def init_db() -> None:
 
         CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER PRIMARY KEY,
-            applied_at REAL DEFAULT (unixepoch())
+            applied_at REAL DEFAULT (strftime('%s','now'))
         );
         """)
     # Sub-module tables

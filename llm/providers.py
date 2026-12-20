@@ -373,17 +373,27 @@ def _anthropic_chat(cfg: LLMConfig, api_key: str, messages: list[dict], stream: 
         return f"[LLM ERROR] ({error_type}) {user_msg}"
 
 
-def simple_complete(cfg: LLMConfig, prompt: str) -> str:
-    return chat(cfg, [{"role": "user", "content": prompt}])
+def simple_complete(
+    cfg: LLMConfig,
+    prompt: str,
+    timeout: int = _DEFAULT_TIMEOUT,
+    retries: int = _MAX_RETRIES,
+) -> str:
+    return chat(
+        cfg,
+        [{"role": "user", "content": prompt}],
+        timeout=timeout,
+        retries=retries,
+    )
 
 
 def cfg_from_settings() -> LLMConfig:
     from core.database import get_setting
     return LLMConfig(
-        provider=get_setting("llm_provider", "ollama"),
-        model=get_setting("llm_model", "llama3"),
-        api_key=get_setting("llm_api_key", ""),
-        base_url=get_setting("llm_base_url", ""),
+        provider=os.environ.get("GFU_LLM_PROVIDER") or get_setting("llm_provider", "ollama"),
+        model=os.environ.get("GFU_LLM_MODEL") or get_setting("llm_model", "llama3"),
+        api_key=os.environ.get("GFU_LLM_API_KEY") or get_setting("llm_api_key", ""),
+        base_url=os.environ.get("GFU_LLM_BASE_URL") or get_setting("llm_base_url", ""),
     )
 
 

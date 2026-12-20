@@ -27,9 +27,20 @@ from core.course_tree import (
 class ProfessorWorkflowMixin:
     """Curriculum and academic workflow operations."""
 
-    def chunked_curriculum(self, topics: str, level: str = "undergraduate", lectures_per_module: int = 3, progress_callback=None):
-        """Generate curriculum in chunks: outline -> modules -> lectures."""
+    def chunked_curriculum(
+        self,
+        topics: str,
+        level: str = "undergraduate",
+        lectures_per_module: int = 3,
+        progress_callback=None,
+        module_limit: int | None = 4,
+        request_timeout_s: int = 60,
+        request_retries: int = 1,
+    ):
+        """Generate a bounded curriculum: outline -> modules -> lectures."""
         cfg = self._cfg()
+        cfg.temperature = min(cfg.temperature, 0.2)
+        cfg.max_tokens = min(cfg.max_tokens, max(900, lectures_per_module * 650))
         small = self._is_small_context()
 
         if progress_callback:
@@ -38,7 +49,9 @@ class ProfessorWorkflowMixin:
 Level: {level}
 Output JSON: {{"course_id": "PREFIX-101", "title": "...", "description": "...", "credits": 3, "module_titles": ["Module 1 title", "Module 2 title", ...]}}
 Generate {max(2, lectures_per_module)} to 8 module titles. Output ONLY valid JSON."""
-        outline_raw = simple_complete(cfg, outline_prompt)
+        outline_raw = simple_complete(
+            cfg, outline_prompt, timeout=request_timeout_s, retries=request_retries
+        )
         outline_resp = self._wrap(outline_raw, cfg.provider, expect_json=True)
         if not outline_resp.parsed_json:
             return outline_resp
@@ -51,6 +64,11 @@ Generate {max(2, lectures_per_module)} to 8 module titles. Output ONLY valid JSO
         if isinstance(module_titles, list) and module_titles:
             if isinstance(module_titles[0], dict):
                 module_titles = [item.get("title", f"Module {idx + 1}") for idx, item in enumerate(module_titles)]
+        if module_limit is not None:
+            module_titles = module_titles[:max(1, int(module_limit))]
+        if not module_titles:
+            outline_resp.warnings.insert(0, "Course outline did not contain any module titles; generation stopped.")
+            return outline_resp
 
         for idx, module_title in enumerate(module_titles):
             if progress_callback:
@@ -64,12 +82,19 @@ Output JSON: {{"module_id": "{module_id}", "title": "{module_title}", "lectures"
   }}
 ]}}
 Output ONLY valid JSON."""
-            mod_raw = simple_complete(cfg, mod_prompt)
+            mod_raw = simple_complete(
+                cfg, mod_prompt, timeout=request_timeout_s, retries=request_retries
+            )
             mod_resp = self._wrap(mod_raw, cfg.provider, expect_json=True)
-            if mod_resp.parsed_json:
-                modules.append(mod_resp.parsed_json)
-            else:
-                modules.append({"module_id": module_id, "title": module_title, "lectures": []})
+            module_data = mod_resp.parsed_json
+            lectures = module_data.get("lectures") if isinstance(module_data, dict) else None
+            if not isinstance(lectures, list) or not lectures:
+                mod_resp.warnings.insert(
+                    0,
+                    f"Module {idx + 1}/{len(module_titles)} did not return any usable lectures; generation stopped.",
+                )
+                return mod_resp
+            modules.append(module_data)
             if small:
                 time.sleep(0.5)
 

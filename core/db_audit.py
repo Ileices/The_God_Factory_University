@@ -23,7 +23,7 @@ def create_tables(tx_func) -> None:
                 processed_packets INTEGER DEFAULT 0,
                 total_passes      INTEGER DEFAULT 1,
                 estimated_seconds INTEGER DEFAULT 0,
-                created_at        REAL DEFAULT (unixepoch()),
+                created_at        REAL DEFAULT (strftime('%s','now')),
                 started_at        REAL,
                 completed_at      REAL,
                 last_error        TEXT
@@ -47,8 +47,8 @@ def create_tables(tx_func) -> None:
                 reviewer_model    TEXT,
                 review_passes     INTEGER DEFAULT 0,
                 reviewed_at       REAL,
-                created_at        REAL DEFAULT (unixepoch()),
-                updated_at        REAL DEFAULT (unixepoch()),
+                created_at        REAL DEFAULT (strftime('%s','now')),
+                updated_at        REAL DEFAULT (strftime('%s','now')),
                 FOREIGN KEY (job_id) REFERENCES audit_jobs(id) ON DELETE CASCADE
             );
 
@@ -62,8 +62,8 @@ def create_tables(tx_func) -> None:
                 status            TEXT DEFAULT 'open',
                 suggested_title   TEXT,
                 data_json         TEXT,
-                created_at        REAL DEFAULT (unixepoch()),
-                updated_at        REAL DEFAULT (unixepoch())
+                created_at        REAL DEFAULT (strftime('%s','now')),
+                updated_at        REAL DEFAULT (strftime('%s','now'))
             );
         """)
 

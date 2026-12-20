@@ -17,13 +17,15 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from core.sqlite_compat import connect_database
+
 _ROOT = Path(__file__).resolve().parent.parent
 _DB_PATH = _ROOT / "data" / "asset_library.db"
 
 
 def _ensure_db() -> sqlite3.Connection:
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(_DB_PATH))
+    con = connect_database(_DB_PATH)
     con.execute("""
         CREATE TABLE IF NOT EXISTS media_assets (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

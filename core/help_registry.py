@@ -539,6 +539,17 @@ _reg("continuous-enrichment", "24/7 Continuous Enrichment",
      "Go to Batch Render → 24/7 Continuous Enrichment section. Select a target course "
      "(or all courses), configure cycle parameters, and click Start.")
 
+# ─── Scribe and Weekly Quests ─────────────────────────────────────────────────
+_reg("scribe-submission", "Scribe Submission",
+     "Submit a substantial transcription or notes package for the current lecture. "
+     "The University verifies minimum word count and tracks it as course-level evidence "
+     "before advancement. Scribe submissions are stored locally in the University database.")
+
+_reg("quest-system", "Weekly Quest System",
+     "Complete weekly learning activities to earn XP. Quest progress is persisted in the "
+     "University database and refreshes for each week. The Quests page shows active tasks, "
+     "targets, current progress, and completion rewards.")
+
 # ─── Auto Pipeline ────────────────────────────────────────────────────────────
 _reg("auto-pipeline", "One-Click Auto Pipeline",
      "The Auto Pipeline automates multi-step workflows with a single click, "

@@ -11,11 +11,13 @@ import sqlite3
 import time
 from pathlib import Path
 
+from core.sqlite_compat import connect_database
+
 DB_PATH = Path(__file__).resolve().parent.parent / "university.db"
 
 
 def _conn() -> sqlite3.Connection:
-    con = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    con = connect_database(DB_PATH, check_same_thread=False)
     con.execute("PRAGMA journal_mode=WAL")
     con.row_factory = sqlite3.Row
     return con
@@ -32,7 +34,7 @@ def _ensure_table() -> None:
                 action       TEXT NOT NULL,
                 topics       TEXT,
                 level        INTEGER DEFAULT 1,
-                created_at   REAL NOT NULL DEFAULT (unixepoch())
+                created_at   REAL NOT NULL DEFAULT (strftime('%s','now'))
             )
         """)
         con.commit()

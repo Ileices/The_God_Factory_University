@@ -45,7 +45,7 @@ def create_tables(tx_func) -> None:
             CREATE TABLE IF NOT EXISTS enrollments (
                 id          TEXT PRIMARY KEY,
                 program_id  TEXT NOT NULL,
-                enrolled_at REAL DEFAULT (unixepoch()),
+                enrolled_at REAL DEFAULT (strftime('%s','now')),
                 status      TEXT DEFAULT 'active',
                 completed_at REAL,
                 FOREIGN KEY (program_id) REFERENCES programs(id) ON DELETE CASCADE

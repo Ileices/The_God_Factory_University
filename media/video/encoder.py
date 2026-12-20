@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -16,7 +17,6 @@ from media.output_paths import (
     get_video_cache_dir,
     write_render_metadata,
 )
-from media.video.scene_builder import build_scene_clip, load_vfx_config, assemble_clips
 
 CACHE_DIR = get_video_cache_dir()
 
@@ -31,6 +31,8 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
                    fps: int | None = None, width: int | None = None, height: int | None = None,
                    suffix: str = "", output_mode: str = "full") -> list[Path]:
     """Render a lecture to one (or more) MP4 files."""
+    from media.video.scene_builder import assemble_clips, build_scene_clip, load_vfx_config
+
     output_dir.mkdir(parents=True, exist_ok=True)
     _render_t0 = time.time()
     lid = lecture_data.get("lecture_id", lecture_data.get("id", "lec"))
@@ -64,7 +66,8 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
             from media.diffusion.free_tier_cycler import generate_image_with_fallback
             gen_count = 0
             _preferred_prov = (
-                _vfx_cfg.get("preferred_image_provider", "")
+                os.environ.get("GFU_IMAGE_PROVIDER", "")
+                or _vfx_cfg.get("preferred_image_provider", "")
                 or get_setting("image_provider", "Auto (priority order)")
             ) if _ai_bg_enabled else ""
             # Build context prefix so diffusion images match the lecture subject

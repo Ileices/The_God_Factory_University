@@ -34,8 +34,8 @@ MODEL_CATALOG = [
         "name": "SD Turbo",
         "filename": "sd_turbo.safetensors",
         "url": "https://huggingface.co/stabilityai/sd-turbo/resolve/main/sd_turbo.safetensors",
-        "size_mb": 2500,
-        "description": "Fast 1-step generation, ~2.5 GB",
+        "size_mb": 4975,
+        "description": "Fast 1-step generation, ~5.0 GB checkpoint",
     },
     {
         "name": "SDXL Turbo",
@@ -126,10 +126,15 @@ def install_comfyui(progress_callback=None) -> tuple[bool, str]:
         # Install ComfyUI requirements
         req_file = extracted / "requirements.txt"
         if req_file.exists():
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-r", str(req_file), "--quiet"],
+            runtime_python = _runtime_python()
+            if runtime_python is None:
+                return False, "ComfyUI requires Python 3.10 or newer."
+            result = subprocess.run(
+                [str(runtime_python), "-m", "pip", "install", "-r", str(req_file), "--quiet"],
                 capture_output=True, timeout=600,
             )
+            if result.returncode != 0:
+                return False, f"ComfyUI dependency installation failed: {result.stderr[-2000:]}"
 
         # Ensure models directory exists
         (_MODELS_DIR).mkdir(parents=True, exist_ok=True)
@@ -145,13 +150,37 @@ def install_comfyui(progress_callback=None) -> tuple[bool, str]:
         return False, f"Installation failed: {e}"
 
 
+def _download_range(url: str, start: int, end: int) -> tuple[bytes, int]:
+    """Download one bounded range and return bytes plus the remote total size."""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Range": f"bytes={start}-{end}",
+            "User-Agent": "GFU-App/1.0",
+            "Accept-Encoding": "identity",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(request, timeout=180) as response:
+        data = response.read(end - start + 1)
+        content_range = response.headers.get("Content-Range", "")
+        if not content_range or "/" not in content_range:
+            if start != 0:
+                raise RuntimeError("Server did not honor byte-range resume")
+            content_length = int(response.headers.get("Content-Length", "0") or 0)
+            return data, content_length
+        total = int(content_range.rsplit("/", 1)[1])
+        return data, total
+
+
 def download_model(model_entry: dict, progress_callback=None) -> tuple[bool, str]:
-    """Download a model checkpoint to ComfyUI models directory."""
+    """Download or resume a model checkpoint in bounded, retryable ranges."""
     if not is_installed():
         return False, "ComfyUI is not installed. Install it first."
 
     _MODELS_DIR.mkdir(parents=True, exist_ok=True)
     dest = _MODELS_DIR / model_entry["filename"]
+    temp = dest.with_suffix(".tmp")
 
     if dest.exists():
         return True, "Model already downloaded."
@@ -160,50 +189,84 @@ def download_model(model_entry: dict, progress_callback=None) -> tuple[bool, str
         if progress_callback:
             progress_callback(f"Downloading {model_entry['name']} (~{model_entry['size_mb']} MB)...")
 
-        req = urllib.request.Request(model_entry["url"], method="GET")
-        req.add_header("User-Agent", "GFU-App/1.0")
-        resp = urllib.request.urlopen(req, timeout=1800)
-
-        # Stream download to temp then move
-        temp = dest.with_suffix(".tmp")
-        chunk_size = 1024 * 1024  # 1MB chunks
-        downloaded = 0
-        with open(temp, "wb") as f:
-            while True:
-                chunk = resp.read(chunk_size)
-                if not chunk:
-                    break
-                f.write(chunk)
-                downloaded += len(chunk)
+        block_size = 64 * 1024 * 1024
+        downloaded = temp.stat().st_size if temp.exists() else 0
+        _probe, total = _download_range(model_entry["url"], downloaded, downloaded)
+        if not total:
+            raise RuntimeError("Server did not report checkpoint size")
+        with temp.open("ab") as output:
+            while downloaded < total:
+                end = min(downloaded + block_size, total) - 1
+                data = b""
+                for attempt in range(5):
+                    try:
+                        data, observed_total = _download_range(model_entry["url"], downloaded, end)
+                        total = observed_total or total
+                        if data:
+                            break
+                    except Exception:
+                        if attempt == 4:
+                            raise
+                        time.sleep(2 ** attempt)
+                expected = end - downloaded + 1
+                if len(data) != expected:
+                    raise RuntimeError(f"Incomplete range: expected {expected}, received {len(data)}")
+                output.write(data)
+                output.flush()
+                downloaded += len(data)
                 if progress_callback:
                     mb = downloaded / (1024 * 1024)
-                    progress_callback(f"Downloading... {mb:.0f} / {model_entry['size_mb']} MB")
+                    progress_callback(f"Downloading... {mb:.0f} / {total / (1024 * 1024):.0f} MB")
 
-        temp.rename(dest)
+        if temp.stat().st_size != total:
+            raise RuntimeError(f"Checkpoint size mismatch: {temp.stat().st_size} != {total}")
+        temp.replace(dest)
         if progress_callback:
             progress_callback("Done!")
         return True, f"{model_entry['name']} downloaded successfully."
     except Exception as e:
-        # Clean up partial download
-        temp = dest.with_suffix(".tmp")
-        temp.unlink(missing_ok=True)
-        return False, f"Download failed: {e}"
+        return False, f"Download failed and can resume from {temp.name}: {e}"
 
 
-def _detect_gpu_flags() -> list[str]:
-    """Return ComfyUI CLI flags based on available GPU/VRAM."""
+def _runtime_python() -> Path | None:
+    """Return the dedicated ComfyUI interpreter when one is available."""
+    override = os.environ.get("GFU_COMFY_PYTHON")
+    candidates = [Path(override)] if override else []
+    if os.name == "nt":
+        candidates.append(Path.home() / ".aiosio_node" / "gfu_comfy_venv" / "Scripts" / "python.exe")
+    else:
+        candidates.append(Path.home() / ".aiosio_node" / "gfu_comfy_venv" / "bin" / "python")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    if sys.version_info >= (3, 10):
+        return Path(sys.executable)
+    return None
+
+
+def _detect_gpu_flags(runtime_python: Path) -> list[str]:
+    """Select the highest-VRAM CUDA device exposed to the ComfyUI runtime."""
+    probe = (
+        "import json,torch; "
+        "devices=[{'index':i,'vram_mb':int(torch.cuda.get_device_properties(i).total_memory/(1024*1024))} "
+        "for i in range(torch.cuda.device_count())] if torch.cuda.is_available() else []; "
+        "print(json.dumps(devices))"
+    )
     try:
-        import torch
-        if not torch.cuda.is_available():
+        result = subprocess.run(
+            [str(runtime_python), "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        devices = json.loads(result.stdout.strip().splitlines()[-1]) if result.returncode == 0 else []
+        if not devices:
             return ["--cpu"]
-        vram_mb = torch.cuda.get_device_properties(0).total_mem / (1024 * 1024)
-        if vram_mb < 3072:          # < 3 GB → too small, use CPU
-            return ["--cpu"]
-        if vram_mb < 4096:          # < 4 GB → aggressive offloading
-            return ["--lowvram"]
-        if vram_mb < 6144:          # < 6 GB → moderate offloading
-            return ["--lowvram"]
-        return []                   # ≥ 6 GB → normal
+        selected = max(devices, key=lambda device: device["vram_mb"])
+        flags = ["--cuda-device", str(selected["index"])]
+        if selected["vram_mb"] < 6144:
+            flags.append("--lowvram")
+        return flags
     except Exception:
         return ["--cpu"]
 
@@ -214,23 +277,17 @@ def launch_server() -> tuple[bool, str]:
         return True, "ComfyUI is already running."
     if not is_installed():
         return False, "ComfyUI is not installed."
+    runtime_python = _runtime_python()
+    if runtime_python is None:
+        return False, "ComfyUI requires a Python 3.10+ runtime."
 
     # Auto-install ComfyUI requirements.txt (catches alembic, sqlalchemy, etc.)
     _req_file = _COMFYUI_DIR / "requirements.txt"
     if _req_file.exists():
         subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-r", str(_req_file), "--quiet"],
+            [str(runtime_python), "-m", "pip", "install", "-r", str(_req_file), "--quiet"],
             capture_output=True, timeout=600,
         )
-    # Fallback: ensure critical deps individually
-    for dep in ["sqlalchemy", "aiohttp", "yarl", "alembic", "blake3"]:
-        try:
-            __import__(dep)
-        except ImportError:
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", dep, "--quiet"],
-                capture_output=True, timeout=120,
-            )
 
     try:
         _log_dir = _ROOT / "data" / "logs"
@@ -238,17 +295,21 @@ def launch_server() -> tuple[bool, str]:
         _log_path = _log_dir / "comfyui_server.log"
         _log_file = open(_log_path, "w", encoding="utf-8")
 
-        # Detect GPU/VRAM to pick the right ComfyUI flags
-        gpu_flags = _detect_gpu_flags()
+        gpu_flags = _detect_gpu_flags(runtime_python)
+        environment = os.environ.copy()
+        environment.pop("PYTHONHOME", None)
+        environment.pop("VIRTUAL_ENV", None)
+        environment["PYTHONUTF8"] = "1"
 
         subprocess.Popen(
-            [sys.executable, str(_COMFYUI_MAIN),
+            [str(runtime_python), str(_COMFYUI_MAIN),
              "--listen", COMFYUI_HOST,
              "--port", str(COMFYUI_PORT),
              "--preview-method", "none"] + gpu_flags,
             cwd=str(_COMFYUI_DIR),
             stdout=_log_file,
             stderr=subprocess.STDOUT,
+            env=environment,
         )
         for _ in range(60):
             time.sleep(0.5)

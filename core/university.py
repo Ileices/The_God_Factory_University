@@ -60,13 +60,13 @@ def create_tables(tx_fn) -> None:
             interval_days  REAL DEFAULT 1.0,
             repetitions    INTEGER DEFAULT 0,
             next_review    REAL,
-            created_at     REAL DEFAULT (unixepoch())
+            created_at     REAL DEFAULT (strftime('%s','now'))
         );
 
         CREATE TABLE IF NOT EXISTS study_sessions (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
             session_type   TEXT DEFAULT 'pomodoro',
-            started_at     REAL DEFAULT (unixepoch()),
+            started_at     REAL DEFAULT (strftime('%s','now')),
             ended_at       REAL,
             duration_min   REAL DEFAULT 0,
             lecture_id     TEXT,
@@ -77,7 +77,7 @@ def create_tables(tx_fn) -> None:
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
             course_id      TEXT NOT NULL,
             student_name   TEXT,
-            issued_at      REAL DEFAULT (unixepoch()),
+            issued_at      REAL DEFAULT (strftime('%s','now')),
             grade          TEXT,
             gpa            REAL,
             data           TEXT
@@ -88,7 +88,7 @@ def create_tables(tx_fn) -> None:
             lecture_id     TEXT,
             course_id      TEXT,
             content        TEXT NOT NULL,
-            created_at     REAL DEFAULT (unixepoch()),
+            created_at     REAL DEFAULT (strftime('%s','now')),
             updated_at     REAL
         );
 

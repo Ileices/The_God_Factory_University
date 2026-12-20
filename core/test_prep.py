@@ -34,7 +34,7 @@ def create_tables(tx_func) -> None:
                 score       REAL,
                 max_score   REAL,
                 time_taken_s REAL DEFAULT 0,
-                taken_at    REAL DEFAULT (unixepoch()),
+                taken_at    REAL DEFAULT (strftime('%s','now')),
                 result_json TEXT
             );
 

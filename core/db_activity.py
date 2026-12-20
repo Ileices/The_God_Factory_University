@@ -16,7 +16,7 @@ def create_tables(tx_func) -> None:
                 event_type  TEXT NOT NULL,
                 duration_s  REAL DEFAULT 0,
                 metadata_json TEXT,
-                occurred_at REAL DEFAULT (unixepoch())
+                occurred_at REAL DEFAULT (strftime('%s','now'))
             );
 
             CREATE TABLE IF NOT EXISTS student_profile (

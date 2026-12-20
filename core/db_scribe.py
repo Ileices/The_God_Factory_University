@@ -13,12 +13,14 @@ import sqlite3
 import time
 from pathlib import Path
 
+from core.sqlite_compat import connect_database
+
 DB_PATH = Path(__file__).resolve().parent.parent / "university.db"
 SCRIBE_MIN_WORDS = 10_000  # ≈ 60–90-minute lecture at ~130 wpm × 80% coverage
 
 
 def _conn() -> sqlite3.Connection:
-    con = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    con = connect_database(DB_PATH, check_same_thread=False)
     con.execute("PRAGMA journal_mode=WAL")
     con.row_factory = sqlite3.Row
     return con
@@ -34,7 +36,7 @@ def _ensure_table() -> None:
                 lecture_id   TEXT,
                 depth_level  INTEGER DEFAULT 0,
                 word_count   INTEGER NOT NULL DEFAULT 0,
-                submitted_at REAL NOT NULL DEFAULT (unixepoch()),
+                submitted_at REAL NOT NULL DEFAULT (strftime('%s','now')),
                 text_snippet TEXT
             )
         """)
