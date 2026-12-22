@@ -124,17 +124,9 @@ def install_comfyui(progress_callback=None) -> tuple[bool, str]:
             progress_callback("Installing Python dependencies...")
 
         # Install ComfyUI requirements
-        req_file = extracted / "requirements.txt"
-        if req_file.exists():
-            runtime_python = _runtime_python()
-            if runtime_python is None:
-                return False, "ComfyUI requires Python 3.10 or newer."
-            result = subprocess.run(
-                [str(runtime_python), "-m", "pip", "install", "-r", str(req_file), "--quiet"],
-                capture_output=True, timeout=600,
-            )
-            if result.returncode != 0:
-                return False, f"ComfyUI dependency installation failed: {result.stderr[-2000:]}"
+        runtime_python, why = ensure_runtime(progress_callback)
+        if runtime_python is None:
+            return False, f"ComfyUI dependencies: {why}"
 
         # Ensure models directory exists
         (_MODELS_DIR).mkdir(parents=True, exist_ok=True)
@@ -239,9 +231,55 @@ def _runtime_python() -> Path | None:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    if sys.version_info >= (3, 10):
-        return Path(sys.executable)
+    # never the app's own Python: installing ComfyUI there pulled CPU-only torch into the University's environment
     return None
+
+
+def _venv_dir() -> Path:
+    return Path.home() / ".aiosio_node" / "gfu_comfy_venv"
+
+
+def ensure_runtime(progress_callback=None) -> tuple[Path | None, str]:
+    """ComfyUI's own Python environment (created once): CUDA torch when this computer has an NVIDIA GPU, then
+    ComfyUI's requirements. A marker records the requirements it was made for, so launches never reinstall."""
+    py = _runtime_python()
+    req_file = _COMFYUI_DIR / "requirements.txt"
+    marker = _venv_dir() / ".gfu_requirements"
+    want = req_file.read_text(encoding="utf-8", errors="replace") if req_file.exists() else ""
+    if py is not None and marker.exists() and marker.read_text(encoding="utf-8", errors="replace") == want:
+        return py, "ready"
+    if sys.version_info < (3, 10):
+        return None, "ComfyUI needs Python 3.10 or newer to create its environment."
+    import shutil
+    try:
+        if py is None:
+            if progress_callback:
+                progress_callback("Creating ComfyUI's own Python environment...")
+            r = subprocess.run([sys.executable, "-m", "venv", str(_venv_dir())], capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                return None, f"could not create the environment: {r.stderr[-800:]}"
+            py = _runtime_python()
+            if py is None:
+                return None, "the environment was created but has no Python"
+        if shutil.which("nvidia-smi"):
+            if progress_callback:
+                progress_callback("Installing PyTorch with CUDA (large download)...")
+            r = subprocess.run([str(py), "-m", "pip", "install", "torch", "torchvision", "torchaudio",
+                                "--index-url", "https://download.pytorch.org/whl/cu124"],
+                               capture_output=True, text=True, timeout=3600)
+            if r.returncode != 0:
+                return None, f"PyTorch (CUDA) install failed: {r.stderr[-800:]}"
+        if req_file.exists():
+            if progress_callback:
+                progress_callback("Installing ComfyUI requirements...")
+            r = subprocess.run([str(py), "-m", "pip", "install", "-r", str(req_file)],
+                               capture_output=True, text=True, timeout=3600)
+            if r.returncode != 0:
+                return None, f"ComfyUI requirements failed: {r.stderr[-800:]}"
+        marker.write_text(want, encoding="utf-8")
+        return py, "installed"
+    except subprocess.TimeoutExpired:
+        return None, "the install took too long (network?)"
 
 
 def _detect_gpu_flags(runtime_python: Path) -> list[str]:
@@ -277,17 +315,10 @@ def launch_server() -> tuple[bool, str]:
         return True, "ComfyUI is already running."
     if not is_installed():
         return False, "ComfyUI is not installed."
-    runtime_python = _runtime_python()
+    # its own environment, installed once (not a 10-minute pip install at every launch)
+    runtime_python, why = ensure_runtime()
     if runtime_python is None:
-        return False, "ComfyUI requires a Python 3.10+ runtime."
-
-    # Auto-install ComfyUI requirements.txt (catches alembic, sqlalchemy, etc.)
-    _req_file = _COMFYUI_DIR / "requirements.txt"
-    if _req_file.exists():
-        subprocess.run(
-            [str(runtime_python), "-m", "pip", "install", "-r", str(_req_file), "--quiet"],
-            capture_output=True, timeout=600,
-        )
+        return False, f"ComfyUI's environment is not ready: {why}"
 
     try:
         _log_dir = _ROOT / "data" / "logs"

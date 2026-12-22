@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import abc
 import importlib
+import importlib.util
 import logging
 import sqlite3
 import subprocess
@@ -397,6 +398,14 @@ def get_all_engine_status() -> list[dict]:
     return result
 
 
+def _engine_voice(engine_name: str) -> str:
+    try:
+        from core.database import get_setting
+        return get_setting(f"tts_voice__{engine_name}", "") or ""
+    except Exception:
+        return ""
+
+
 def synth_with_cycling(text: str, out_path: Path, voice: str = "",
                        rate: str = "+0%", pitch: str = "+0Hz",
                        preferred_engine: str = "") -> tuple[bool, str]:
@@ -420,8 +429,20 @@ def synth_with_cycling(text: str, out_path: Path, voice: str = "",
             remaining = engine.remaining_chars()
             if remaining is not None and remaining < len(text):
                 continue
-        if engine.synthesize(text, out_path, voice, rate, pitch):
+        # the configured voice is an Edge voice id ("en-US-AriaNeural"): other engines read it as a model name or
+        # path and failed; they get their own voice setting (tts_voice__<engine>) or their default
+        engine_voice = voice if engine.name == "edge_tts" else _engine_voice(engine.name)
+        try:
+            ok = engine.synthesize(text, out_path, engine_voice, rate, pitch)
+        except Exception:  # noqa: BLE001 - try the next engine
+            ok = False
+        # an engine that "succeeds" with a header-only file (no audio) has failed
+        if ok and out_path.exists() and out_path.stat().st_size > 1024:
             return True, engine.name
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
 
     return False, "none"
 

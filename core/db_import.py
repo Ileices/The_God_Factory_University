@@ -137,6 +137,8 @@ def bulk_import_json(raw, *, tx_func, upsert_course, upsert_module, upsert_lectu
         # The upserts each run their own transaction, so a SAVEPOINT on another connection could not roll them back;
         # the object was validated against the schema above, which is what keeps half-written imports rare.
         try:
+            if "modules" in obj and "course_spec_version" not in obj:
+                obj = _scoped_ids(obj)
             course_id = _import_one_object(obj, upsert_course=upsert_course,
                                            upsert_module=upsert_module, upsert_lecture=upsert_lecture)
             imported += 1
@@ -159,6 +161,39 @@ def bulk_import_json(raw, *, tx_func, upsert_course, upsert_module, upsert_lectu
         log_import("bulk_json", "errors", items=len(errors))
 
     return imported, errors
+
+
+def _scoped_ids(obj: dict) -> dict:
+    """Module and lecture ids are global in the database: an LLM's "M01"/"M01L01" in a second course used to take over
+    the first course's rows. Ids that do not already start with the course id get it as a prefix; lecture references
+    of assignments (due_after_lecture) follow."""
+    obj = json.loads(json.dumps(obj))  # a copy: the caller's document is not changed
+    cid = str(obj.get("course_id") or obj.get("id") or f"course_{int(time.time())}")
+    obj["course_id"] = cid
+    renamed: dict[str, str] = {}
+
+    def scoped(x: str) -> str:
+        return x if x.startswith(cid) else f"{cid}-{x}"
+    for i, module in enumerate(obj.get("modules") or []):
+        mid = str(module.get("module_id") or module.get("id") or f"M{i + 1}")
+        new_mid = scoped(mid)
+        module["module_id"] = new_mid
+        module.pop("id", None)
+        for j, lecture in enumerate(module.get("lectures") or []):
+            lid = str(lecture.get("lecture_id") or lecture.get("id") or f"{mid}-L{j + 1}")
+            new_lid = scoped(lid)
+            renamed[lid] = new_lid
+            lecture["lecture_id"] = new_lid
+            lecture.pop("id", None)
+            for a in lecture.get("assignments") or []:
+                if isinstance(a, dict) and a.get("due_after_lecture") in renamed:
+                    a["due_after_lecture"] = renamed[a["due_after_lecture"]]
+    for a in obj.get("assignments") or []:
+        if isinstance(a, dict) and a.get("due_after_lecture") in renamed:
+            a["due_after_lecture"] = renamed[a["due_after_lecture"]]
+        if isinstance(a, dict) and a.get("assignment_id") and not str(a["assignment_id"]).startswith(cid):
+            a["assignment_id"] = f"{cid}-{a['assignment_id']}"
+    return obj
 
 
 def _embedded_assignments(obj: dict) -> list:

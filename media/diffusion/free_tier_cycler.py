@@ -328,7 +328,14 @@ def generate_image_with_fallback(
 
             t = threading.Thread(target=_generate, daemon=True)
             t.start()
-            t.join(timeout=timeout)
+            # a local diffusion server loads its model first: it gets its own, longer wait (setting comfyui_timeout_s)
+            limit = timeout
+            if name == "comfyui":
+                try:
+                    limit = max(timeout, float(get_setting("comfyui_timeout_s", "300") if get_setting else 300))
+                except (TypeError, ValueError):
+                    limit = max(timeout, 300.0)
+            t.join(timeout=limit)
 
             if t.is_alive():
                 log_error(f"Provider {name} timed out after {timeout}s",

@@ -54,8 +54,9 @@ Output ONLY a valid JSON object matching the schema. No markdown, no explanation
         cfg = self._cfg()
         result = simple_complete(cfg, prompt)
         save_llm_generated(result, "curriculum")
-        add_xp(100, "Generated curriculum", "llm_generate")
         resp = self._wrap(result, cfg.provider, expect_json=True)
+        if resp.parsed_json:
+            add_xp(100, "Generated curriculum", "llm_generate")
         if resp.parsed_json:
             resp.warnings.extend(_validate_content(resp.parsed_json, "curriculum"))
         return resp
@@ -240,7 +241,9 @@ Output ONLY valid JSON array of scene_blocks."""
         wrapped = self._wrap(result, cfg.provider, expect_json=True)
         # Persist enhanced prompts back to the lecture in the database
         try:
-            parsed = json.loads(result) if isinstance(result, str) else result
+            parsed = wrapped.parsed_json  # repaired JSON (fenced or slightly broken answers included)
+            if isinstance(parsed, dict):
+                parsed = parsed.get("scene_blocks") or parsed.get("scenes")
             if isinstance(parsed, list) and parsed:
                 lecture_data.setdefault("video_recipe", {})["scene_blocks"] = parsed
                 lid = lecture_data.get("lecture_id", lecture_data.get("id", ""))

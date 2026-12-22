@@ -33,7 +33,9 @@ from typing import Generator, Iterable
 import psutil
 import requests
 
-_DEFAULT_TIMEOUT = 60  # seconds per LLM call
+_DEFAULT_TIMEOUT = 120  # seconds per LLM call for hosted providers (local models get far more: see timeout_for)
+_LOCAL_TIMEOUT = 900  # a local model writes 8-40 tokens a second; a 4000-token answer needs minutes
+_LOCAL_PROVIDERS = ("ollama", "lmstudio")
 _MAX_RETRIES = 3
 _RETRY_BASE_DELAY = 2.0  # base seconds for exponential backoff
 _TRANSIENT_ERROR_TYPES = ("rate_limit", "timeout", "provider_down")
@@ -203,27 +205,66 @@ def check_hardware() -> dict:
     }
 
 
-def _ollama_available() -> bool:
+def is_llm_error(text) -> bool:
+    """chat() reports failures as text (for the many callers that show it); this tells a failure from an answer."""
+    return isinstance(text, str) and text.lstrip().startswith(("[LLM ERROR]", "[ERROR]"))
+
+
+def ollama_host(base_url: str = "") -> str:
+    """The Ollama server to use: the configured base URL (any computer of the network, e.g. a GPU PC), else this PC."""
+    url = (base_url or os.environ.get("GFU_LLM_BASE_URL") or "").strip()
+    if not url:
+        try:
+            from core.database import get_setting
+            if (get_setting("llm_provider", "ollama") or "ollama") == "ollama":
+                url = get_setting("llm_base_url", "") or ""
+        except Exception:
+            url = ""
+    url = (url or "http://localhost:11434").rstrip("/")
+    return url[:-3] if url.endswith("/v1") else url
+
+
+def timeout_for(provider: str) -> int:
     try:
-        r = requests.get("http://localhost:11434/api/tags", timeout=2)
+        from core.database import get_setting
+        local = int(get_setting("llm_timeout_local", _LOCAL_TIMEOUT) or _LOCAL_TIMEOUT)
+    except Exception:
+        local = _LOCAL_TIMEOUT
+    return local if provider in _LOCAL_PROVIDERS else _DEFAULT_TIMEOUT
+
+
+def _ollama_available(host: str = "") -> bool:
+    try:
+        r = requests.get(ollama_host(host) + "/api/tags", timeout=3)
         return r.status_code == 200
     except Exception:
         return False
 
 
-def list_ollama_models() -> list[str]:
+def list_ollama_models(host: str = "") -> list[str]:
     try:
-        r = requests.get("http://localhost:11434/api/tags", timeout=3)
+        r = requests.get(ollama_host(host) + "/api/tags", timeout=5)
         data = r.json()
         return [m["name"] for m in data.get("models", [])]
     except Exception:
         return []
 
 
-def pull_ollama_model(model: str) -> bool:
+def pull_ollama_model(model: str, host: str = "") -> bool:
     try:
-        r = requests.post("http://localhost:11434/api/pull", json={"name": model}, timeout=600, stream=True)
-        return r.status_code == 200
+        r = requests.post(ollama_host(host) + "/api/pull", json={"name": model}, timeout=3600, stream=True)
+        if r.status_code != 200:
+            return False
+        last = {}
+        for line in r.iter_lines():  # the pull is only done when the stream says so
+            if line:
+                try:
+                    last = json.loads(line)
+                except ValueError:
+                    continue
+                if last.get("error"):
+                    return False
+        return last.get("status") == "success"
     except Exception:
         return False
 
@@ -272,12 +313,17 @@ def classify_error(exc: Exception) -> tuple[str, str]:
 
 
 def chat(cfg: LLMConfig, messages: list[dict], stream: bool = False,
-         timeout: int = _DEFAULT_TIMEOUT, retries: int = _MAX_RETRIES) -> str | Generator:
+         timeout: int | None = None, retries: int = _MAX_RETRIES) -> str | Generator:
+    """One model call. Failures come back as text starting with "[LLM ERROR]" (see is_llm_error), never raised."""
     ptype, base_url, api_key = _resolve_config(cfg)
+    local = cfg.provider in _LOCAL_PROVIDERS
+    timeout = max(int(timeout or 0), timeout_for(cfg.provider))
     last_error = ""
     for attempt in range(max(1, retries)):
         if ptype == "anthropic":
             result = _anthropic_chat(cfg, api_key, messages, stream, timeout=timeout)
+        elif cfg.provider == "ollama":
+            result = _ollama_chat(cfg, base_url, messages, stream, timeout=timeout)
         else:
             result = _compat_chat(cfg, base_url, api_key, messages, stream, timeout=timeout)
         # If streaming, return immediately (can't retry a generator)
@@ -287,6 +333,9 @@ def chat(cfg: LLMConfig, messages: list[dict], stream: bool = False,
             last_error = result
             # Check if error is transient (worth retrying)
             error_type = _extract_error_type(result)
+            # a local model that timed out after many minutes will time out again: do not block the student for an hour
+            if local and error_type == "timeout":
+                return result
             if error_type in _TRANSIENT_ERROR_TYPES and attempt < retries - 1:
                 delay = _RETRY_BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
                 time.sleep(delay)
@@ -310,7 +359,7 @@ def _compat_chat(cfg: LLMConfig, base_url: str, api_key: str, messages: list[dic
     except ImportError:
         return "[ERROR] openai package not installed. Run: pip install openai"
 
-    client = OpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout)
+    client = OpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout, max_retries=0)  # chat() retries
     full_messages = []
     if cfg.system_prompt:
         full_messages.append({"role": "system", "content": cfg.system_prompt})
@@ -345,20 +394,20 @@ def _anthropic_chat(cfg: LLMConfig, api_key: str, messages: list[dict], stream: 
     except ImportError:
         return "[ERROR] anthropic package not installed. Run: pip install anthropic"
 
-    client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
+    client = anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=0)
     system = cfg.system_prompt or "You are a helpful professor."
     try:
         if stream:
-            with client.messages.stream(
-                model=cfg.model,
-                max_tokens=cfg.max_tokens,
-                system=system,
-                messages=messages,
-            ) as stream_resp:
-                def _gen():
-                    for text in stream_resp.text_stream:
-                        yield text
-                return _gen()
+            def _gen():  # the stream must stay open while it is read, so the generator owns it
+                try:
+                    with client.messages.stream(model=cfg.model, max_tokens=cfg.max_tokens, system=system,
+                                                messages=messages) as stream_resp:
+                        for text in stream_resp.text_stream:
+                            yield text
+                except Exception as e:  # noqa: BLE001
+                    error_type, user_msg = classify_error(e)
+                    yield f"[LLM ERROR] ({error_type}) {user_msg}"
+            return _gen()
         resp = client.messages.create(
             model=cfg.model,
             max_tokens=cfg.max_tokens,
@@ -373,10 +422,59 @@ def _anthropic_chat(cfg: LLMConfig, api_key: str, messages: list[dict], stream: 
         return f"[LLM ERROR] ({error_type}) {user_msg}"
 
 
+def _ollama_chat(cfg: LLMConfig, base_url: str, messages: list[dict], stream: bool,
+                 timeout: int = _LOCAL_TIMEOUT) -> str | Generator:
+    """Ollama's own API: unlike its OpenAI-style /v1, it honours the context size, so long prompts are not cut off
+    from the front (where the system prompt and the JSON schema are)."""
+    try:
+        from core.database import get_setting
+        num_ctx = int(get_setting("llm_num_ctx", 16384) or 16384)
+    except Exception:
+        num_ctx = 16384
+    full = ([{"role": "system", "content": cfg.system_prompt}] if cfg.system_prompt else []) + list(messages)
+    body = {"model": cfg.model, "messages": full, "stream": bool(stream),
+            "options": {"temperature": cfg.temperature, "num_predict": cfg.max_tokens, "num_ctx": num_ctx}}
+    if cfg.extra.get("json_mode"):
+        body["format"] = "json"
+    url = ollama_host(base_url) + "/api/chat"
+    try:
+        r = requests.post(url, json=body, timeout=(10, timeout), stream=bool(stream))
+        if r.status_code == 404:
+            raise RuntimeError(f"model {cfg.model!r} not found on {ollama_host(base_url)} (404): pull it or pick an installed model")
+        r.raise_for_status()
+        if stream:
+            def _gen():
+                try:
+                    for line in r.iter_lines():
+                        if not line:
+                            continue
+                        d = json.loads(line)
+                        if d.get("error"):
+                            yield f"[LLM ERROR] (unknown) {d['error']}"
+                            return
+                        yield (d.get("message") or {}).get("content", "")
+                except Exception as e:  # noqa: BLE001
+                    error_type, user_msg = classify_error(e)
+                    yield f"[LLM ERROR] ({error_type}) {user_msg}"
+            return _gen()
+        d = r.json()
+        if d.get("error"):
+            raise RuntimeError(d["error"])
+        return (d.get("message") or {}).get("content", "") or ""
+    except Exception as e:
+        error_type, user_msg = classify_error(e)
+        try:
+            from core.logger import log_provider_call
+            log_provider_call(cfg.provider, cfg.model, f"error:{error_type}")
+        except Exception:
+            pass
+        return f"[LLM ERROR] ({error_type}) {user_msg}"
+
+
 def simple_complete(
     cfg: LLMConfig,
     prompt: str,
-    timeout: int = _DEFAULT_TIMEOUT,
+    timeout: int | None = None,
     retries: int = _MAX_RETRIES,
 ) -> str:
     return chat(
@@ -411,7 +509,7 @@ def chat_with_fallback(
     errors: list[str] = []
     for cfg in configs:
         result = chat(cfg, messages, stream=stream)
-        if isinstance(result, str) and result.startswith("[LLM ERROR]"):
+        if is_llm_error(result):
             errors.append(f"{cfg.provider}/{cfg.model}: {result}")
             continue
         return result, cfg, errors

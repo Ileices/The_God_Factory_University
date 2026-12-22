@@ -50,7 +50,7 @@ def render_professor_chat_tab(*, get_professor, get_chat_history, save_chat_hist
     if not user_input:
         return
 
-    save_chat_history(session_id, "user", user_input)
+    # the Professor itself keeps the conversation (user and reply); saving here too stored every message twice
     with chat_box:
         with st.chat_message("user"):
             st.markdown(user_input)
@@ -65,12 +65,12 @@ def render_professor_chat_tab(*, get_professor, get_chat_history, save_chat_hist
                     full_response += chunk
                     placeholder.markdown(sanitize_llm_output(full_response) + " \u25cc")
                 placeholder.markdown(sanitize_llm_output(full_response))
-                save_chat_history(session_id, "assistant", full_response)
                 add_xp(5, "Consulted the Professor", "professor_chat")
                 log_activity("professor_chat", metadata={"session_id": session_id, "provider": provider, "model": model})
             except Exception as e:
-                full_response = f"(Professor offline: {e})"
-                placeholder.error(full_response)
+                placeholder.error(f"The Professor could not answer: {e}\n\nCheck the model in LLM Setup (is it installed "
+                                  "and is its computer on?) and ask again.")
+                return  # keep the message on screen: a rerun would wipe it
     st.rerun()
 
 
@@ -174,18 +174,24 @@ def render_curriculum_tab(*, get_professor, get_all_courses, get_modules,
                             _full_topic, lectures_per_module=lectures_per_module,
                             progress_callback=_progress,
                         )
-                        add_xp(50, f"Generated: {topic[:40]}", "curriculum_generated")
-                        unlock_achievement("first_curriculum")
-                        play_sfx("unlock")
-
-                        parsed = result.parsed_json if hasattr(result, "parsed_json") and result.parsed_json else result
-                        if isinstance(parsed, str):
-                            parsed = json.loads(parsed)
+                        parsed = getattr(result, "parsed_json", None)
+                        warnings = list(getattr(result, "warnings", []) or [])
+                        if not parsed:
+                            st.error("The course could not be generated. " + (" ".join(warnings[:3]) or "The model gave no usable answer."))
+                            with st.expander("What the model returned"):
+                                st.code(str(getattr(result, "raw_text", result))[:6000])
+                            st.stop()
+                        for w in warnings[:6]:
+                            st.warning(w)
 
                         # Auto-import to library
                         imported, errors = bulk_import_json(parsed)
                         if imported:
-                            st.success(f"Course generated and imported! ({imported} objects added to Library)")
+                            add_xp(50, f"Generated: {topic[:40]}", "curriculum_generated")
+                            unlock_achievement("first_curriculum")
+                            play_sfx("unlock")
+                            st.success(f"Course generated and imported! ({imported} objects added to Library). "
+                                       "Open it in Library or Lecture Studio.")
                         else:
                             st.warning(f"Generated but import had issues: {errors[:3]}")
 

@@ -75,6 +75,8 @@ def synth_tts(text: str, out_path: Path, voice_id: str = "en-US-AriaNeural", rat
     except Exception:
         pass
     _synth_pyttsx3(text, out_path)
+    if not out_path.exists() or out_path.stat().st_size <= 1024:  # pyttsx3 can write a header with no audio
+        raise RuntimeError("no text-to-speech engine produced audio (Media Setup shows which engines work)")
     return out_path
 
 

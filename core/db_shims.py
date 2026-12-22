@@ -52,7 +52,12 @@ def make_shims(*, set_setting, get_setting, get_achievements, get_xp, append_cha
         return gpa
 
     def save_llm_generated_flex(type_or_content: str, topic_or_type: str = "", content: str = "") -> int:
-        """Flexible wrapper — accepts (content, type) or (type, topic, content_obj)."""
+        """Flexible wrapper — accepts (content, type) or (type, topic, content_obj).
+
+        A model's error message ("[LLM ERROR] ...", "[ERROR] ...") is never stored as generated content: it returns 0."""
+        body = content if content else type_or_content
+        if isinstance(body, str) and body.lstrip().startswith(("[LLM ERROR]", "[ERROR]")):
+            return 0
         if content:
             if isinstance(content, (dict, list)):
                 stored = json.dumps(content)

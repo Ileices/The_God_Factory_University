@@ -7,6 +7,7 @@ import textwrap
 from pathlib import Path
 
 from core.database import get_setting
+from core.logger import log_error
 from core.tts_config import get_tts_settings
 from media.audio_engine import (
     audio_duration,
@@ -234,16 +235,22 @@ def build_scene_clip(lecture: dict, scene: dict, temp_dir: Path, tts_settings: d
 
     # ── TTS — generates the actual audio ─────────────────────────────────────
     tts_path = temp_dir / f"{lid}_{bid}_tts.mp3"
-    synth_tts(
-        narration,
-        tts_path,
-        voice_id=str(tts_settings["voice_id"]),
-        rate=str(tts_settings["rate_str"]),
-        pitch=str(tts_settings["pitch_str"]),
-    )
-    tts_dur = audio_duration(tts_path)
-    if tts_dur < 2.0:
-        tts_dur = 30.0  # fallback for broken TTS
+    try:
+        synth_tts(
+            narration,
+            tts_path,
+            voice_id=str(tts_settings["voice_id"]),
+            rate=str(tts_settings["rate_str"]),
+            pitch=str(tts_settings["pitch_str"]),
+        )
+        tts_dur = audio_duration(tts_path)
+    except Exception as e:  # noqa: BLE001 - no voice is no reason to lose the scene
+        log_error(f"TTS failed for scene {bid}: {e}", category="tts", error_id="TTS_FAIL")
+        tts_dur = 0.0
+    # a header-only or broken file (a failed engine) is not narration: the scene keeps its captions and music
+    tts_ok = tts_path.exists() and tts_path.stat().st_size > 1024 and tts_dur >= 1.0
+    if not tts_ok:
+        tts_dur = max(5.0, len(narration.split()) / 2.5)  # as long as the captions take to read
 
     # Use the longer of TTS duration or target scene duration
     dur = max(tts_dur, target_dur)
@@ -264,14 +271,16 @@ def build_scene_clip(lecture: dict, scene: dict, temp_dir: Path, tts_settings: d
         if output_mode in ("full", "music_only"):
             layers.append(AudioFileClip(str(amb_path)).volumex(0.35))
             layers.append(AudioFileClip(str(bin_path)).volumex(0.20))
-        if output_mode in ("full", "narration_only"):
+        if output_mode in ("full", "narration_only") and tts_ok:
             tts_clip = AudioFileClip(str(tts_path)).volumex(1.0)
             layers.append(tts_clip)
-        audio_mix = CompositeAudioClip(layers) if layers else AudioFileClip(str(tts_path))
+        if not layers:  # narration only, and the narration failed: the ambient pad keeps the file playable
+            layers.append(AudioFileClip(str(amb_path)).volumex(0.35))
+        audio_mix = CompositeAudioClip(layers)
         # Truncate audio to video duration to prevent container corruption
         audio_mix = audio_mix.set_duration(dur)
     except Exception:
-        audio_mix = AudioFileClip(str(tts_path)).set_duration(dur)
+        audio_mix = AudioFileClip(str(amb_path)).set_duration(dur)
 
     # ── Video frames ──────────────────────────────────────────────────────────
     vfx = load_vfx_config()

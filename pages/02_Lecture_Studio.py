@@ -95,17 +95,51 @@ help_button("playing-lectures")
 lid = lec_row["id"]
 full_video = resolve_full_video_path(lec_data, EXPORT_DIR)
 
+# time on this lecture counts toward degree hours: from when it was first opened in this session
+_open_key = f"lecture_opened_{lid}"
+st.session_state.setdefault(_open_key, time.time())
+
 if full_video.exists():
     st.video(str(full_video))
-    if prog.get("status") != "completed":
-        if st.button("Mark as Completed", use_container_width=True):
-            set_progress(lec_row["id"], "completed")
-            play_sfx("success")
-            unlock_achievement("first_lecture")
-            st.success("Quest complete! XP awarded.")
-            st.rerun()
 else:
-    st.info("Video not yet rendered. Use the controls below.")
+    st.info("No video for this lecture yet. You can study it from the text below; a video is optional "
+            "(render one with the controls further down, or ask Seed to render it on a stronger computer).")
+
+# ─── The lecture as text (always available; a video is never required for credit) ───
+_text_parts = []
+_seed_file = lec_data.get("seed_file")
+if _seed_file and Path(_seed_file).is_file():
+    try:
+        _text_parts.append(Path(_seed_file).read_text(encoding="utf-8"))
+    except OSError:
+        pass
+for _sec in lec_data.get("generated_sections", []) or []:
+    if isinstance(_sec, dict):
+        _body = _sec.get("content") or _sec.get("text") or _sec.get("content_sections")
+        if _body:
+            _text_parts.append(_body if isinstance(_body, str) else json.dumps(_body, indent=2))
+if not _text_parts:
+    _narr = [b.get("narration_prompt", "") for b in scenes if isinstance(b, dict) and b.get("narration_prompt")]
+    if _narr:
+        _text_parts.append("\n\n".join(_narr))
+with st.expander("Lecture text", expanded=not full_video.exists()):
+    if _text_parts:
+        for _t in _text_parts:
+            st.markdown(_t)
+    else:
+        st.caption("This lecture has no written text yet. Ask the Professor to write it, or render the video.")
+
+if prog.get("status") != "completed":
+    if st.button("Mark as Completed", use_container_width=True):
+        _studied = time.time() - st.session_state.get(_open_key, time.time())
+        _cap = max(60.0, float(lec_row.get("duration_min") or 60) * 60 * 1.5)  # a forgotten open tab is not study time
+        set_progress(lec_row["id"], "completed", watch_time_s=min(max(_studied, 0.0), _cap))
+        play_sfx("success")
+        unlock_achievement("first_lecture")
+        st.session_state["lecture_done_msg"] = f"Lecture completed. {round(min(_studied, _cap) / 60)} min of study recorded."
+        st.rerun()
+if st.session_state.get("lecture_done_msg"):
+    st.success(st.session_state.pop("lecture_done_msg"))
 
 section_divider("Render Controls")
 help_button("rendering-lecture")
@@ -228,7 +262,6 @@ with r1:
         with st.spinner("Rendering video with narration and AI backgrounds..."):
             try:
                 outs = render_lecture(lec_data, EXPORT_DIR, chunk_by_scene=False)
-                set_progress(lec_row["id"], "in_progress")
                 play_sfx("collect")
                 st.success(f"Video ready: {outs[0].name}")
                 st.video(str(outs[0]))
@@ -274,7 +307,6 @@ with r3:
                 try:
                     render_lecture(ldata, EXPORT_DIR, chunk_by_scene=False)
                     render_log.append(f"[OK]  {lrow['title']}")
-                    set_progress(lrow["id"], "in_progress")
                 except Exception as e:
                     render_log.append(f"[ERR] {lrow['title']}: {e}")
                 render_progress.progress((idx + 1) / len(total_lecs))
@@ -342,7 +374,14 @@ with st.expander("Visual Effects", expanded=False):
 
 section_divider("Assignments")
 help_button("assignment-submission")
-assignments = [a for a in get_assignments(course["id"]) if a.get("lecture_id") == lec_row["id"]]
+_course_asns = get_assignments(course["id"])
+_lecture_ids = {l["id"] for m in get_modules(course["id"]) for l in get_lectures(m["id"])}
+# this lecture's work, plus course-level work (finals, projects) that belongs to no lecture: it was shown nowhere
+assignments = [a for a in _course_asns if a.get("lecture_id") == lec_row["id"]]
+_course_level = [a for a in _course_asns if not a.get("lecture_id") or a.get("lecture_id") not in _lecture_ids]
+if _course_level:
+    st.caption(f"Also shown: {len(_course_level)} course-level assignment(s) (finals, projects) for {course['title']}.")
+    assignments += _course_level
 
 deadlines_on = get_setting("deadlines_enabled", "0") == "1"
 
@@ -394,6 +433,17 @@ else:
                 unsafe_allow_html=True,
             )
             st.write(asn.get("description", ""))
+            _adata = asn.get("data") or {}
+            if isinstance(_adata, str):
+                try:
+                    _adata = json.loads(_adata)
+                except json.JSONDecodeError:
+                    _adata = {}
+            _questions = [q for q in (_adata.get("questions") or []) if isinstance(q, dict)]
+            _rubric = _adata.get("rubric") or []
+            if _rubric and isinstance(_rubric, list):
+                st.markdown("**How it is graded:** " + "; ".join(
+                    f"{r.get('criterion', r)} ({r.get('points', '?')} pts)" if isinstance(r, dict) else str(r) for r in _rubric))
             if deadlines_on and due:
                 remaining = due - now
                 from ui.theme import deadline_pill
@@ -444,7 +494,22 @@ else:
                 # Start timer on first view
                 start_assignment(asn["id"])
                 with st.form(key=f"submit_{asn['id']}"):
-                    answer = st.text_area("Your answer / submission")
+                    if _questions:
+                        # the questions themselves (they were never shown: students answered blind)
+                        _lines = []
+                        for _qi, _q in enumerate(_questions, 1):
+                            _prompt = _q.get("prompt") or _q.get("question") or _q.get("q") or f"Question {_qi}"
+                            _choices = _q.get("choices") or _q.get("options") or []
+                            if _choices:
+                                _pick = st.radio(f"{_qi}. {_prompt}", _choices, index=None, key=f"q_{asn['id']}_{_qi}")
+                                # the answer key is a letter or the choice text: send the letter when the choice has one
+                                _m = __import__("re").match(r"^\s*([A-Ja-j])[).:]", _pick or "")
+                                _lines.append(_m.group(1).upper() if _m else (_pick or ""))
+                            else:
+                                _lines.append(st.text_input(f"{_qi}. {_prompt}", key=f"q_{asn['id']}_{_qi}"))
+                        answer = "\n".join(str(x or "").replace("\n", " ") for x in _lines)
+                    else:
+                        answer = st.text_area("Your answer / submission")
                     if st.form_submit_button("Submit"):
                         submit_assignment(asn["id"], None, answer)
                         try:  # the Professor grades it now, so it counts toward official credits
@@ -455,10 +520,13 @@ else:
                             g = {"ok": False, "error": str(e)}
                         play_sfx("success")
                         if g.get("ok"):
-                            st.success(f"Graded: {g['score']} / 100. {g['feedback'][:400]}")
+                            st.session_state["asn_msg"] = ("success", f"Graded: {g['score']}% ({'passed' if g.get('passed') else 'not passed yet'}). {g['feedback'][:400]}")
                         else:
-                            st.info(f"Submitted. Grading will happen when the Professor is available ({g.get('error', '')[:120]}).")
+                            st.session_state["asn_msg"] = ("info", f"Submitted. Grading will happen when the Professor is available ({g.get('error', '')[:120]}).")
                         st.rerun()
+if st.session_state.get("asn_msg"):  # shown after the rerun (a message before st.rerun() is wiped)
+    _kind, _msg = st.session_state.pop("asn_msg")
+    (st.success if _kind == "success" else st.info)(_msg)
 
 # ─── Scribe Submission ────────────────────────────────────────────────────────
 section_divider("Scribe Credit")

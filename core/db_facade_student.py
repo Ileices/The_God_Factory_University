@@ -112,14 +112,26 @@ def make_student_facade(*,
         log_activity_raw(event_type, tx, duration_s, metadata)
 
     def set_progress(lecture_id: str, status: str, watch_time_s: float = 0, score: float | None = None) -> None:
-        completed_at = time.time() if status == "completed" else None
+        """Record lecture progress. Time studied adds up (it is what degree hours count); a completed lecture stays
+        completed (re-rendering its video used to set it back to in_progress and take its credits away); completion
+        XP is given once."""
         with tx() as con:
+            prev = con.execute("SELECT status, watch_time_s, score, completed_at FROM progress WHERE lecture_id=?",
+                               (lecture_id,)).fetchone()
+            was_done = bool(prev and prev["status"] == "completed")
+            new_status = "completed" if was_done else status
+            watch = float(prev["watch_time_s"] or 0) if prev else 0.0
+            watch += max(0.0, float(watch_time_s or 0))
+            completed_at = prev["completed_at"] if was_done else (time.time() if status == "completed" else None)
+            new_score = score if score is not None else (prev["score"] if prev else None)
             con.execute(
-                "INSERT OR REPLACE INTO progress (lecture_id,status,watch_time_s,score,completed_at) VALUES (?,?,?,?,?)",
-                (lecture_id, status, watch_time_s, score, completed_at),
+                "INSERT INTO progress (lecture_id,status,watch_time_s,score,completed_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(lecture_id) DO UPDATE SET status=excluded.status, watch_time_s=excluded.watch_time_s, "
+                "score=excluded.score, completed_at=excluded.completed_at",
+                (lecture_id, new_status, watch, new_score, completed_at),
             )
         log_activity(f"lecture_{status}", duration_s=watch_time_s, metadata={"lecture_id": lecture_id, "score": score})
-        if status == "completed":
+        if status == "completed" and not was_done:
             add_xp(75, f"Completed lecture {lecture_id}", "lecture_complete")
             unlock_achievement_inline("speed_reader")
             if count_completed() >= 10:

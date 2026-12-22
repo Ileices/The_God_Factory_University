@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-from core.database import get_assignments, submit_assignment, tx
+from core.database import get_assignments, record_grade, submit_assignment, tx
 
 PASS_MARK = 70.0
 
@@ -21,16 +21,28 @@ def _assignment(assignment_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+def _same_answer(given: str, key: str, choices: list) -> bool:
+    """A choice matches by its letter (A, B, ...) or its text, whichever form the key or the student used."""
+    def text_of(x: str) -> str:
+        x = str(x).strip()
+        if len(x) == 1 and x.upper() in "ABCDEFGHIJ" and ord(x.upper()) - 65 < len(choices):
+            x = str(choices[ord(x.upper()) - 65])
+        return re.sub(r"^[A-Ja-j][).:]\s*", "", x).strip().lower()
+    return bool(str(given).strip()) and text_of(given) == text_of(key)
+
+
 def _score_quiz(questions: list, answer_text: str) -> tuple[float, str] | None:
     """Questions with correct answers in the assignment: score the student's lines (one answer per line) exactly."""
-    keyed = [q for q in questions if isinstance(q, dict) and str(q.get("correct_answer", "")).strip()]
+    # answers are one per line in question order (the form sends every question, keyed or not)
+    keyed = [(pos, q) for pos, q in enumerate(x for x in questions if isinstance(x, dict))
+             if str(q.get("correct_answer", "")).strip()]
     if not keyed:
         return None
-    given = [ln.strip() for ln in (answer_text or "").splitlines() if ln.strip()]
+    given = [ln.strip() for ln in (answer_text or "").splitlines()]
     right, notes = 0, []
-    for i, q in enumerate(keyed):
-        mine = re.sub(r"^\s*\d+[).:]\s*", "", given[i]) if i < len(given) else ""
-        ok = mine.lower() == str(q["correct_answer"]).strip().lower()
+    for i, (pos, q) in enumerate(keyed):
+        mine = re.sub(r"^\s*\d+[).:]\s*", "", given[pos]) if pos < len(given) else ""
+        ok = _same_answer(mine, str(q["correct_answer"]), q.get("choices") or q.get("options") or [])
         right += 1 if ok else 0
         notes.append(f"{i + 1}: {'correct' if ok else 'expected ' + str(q['correct_answer'])}")
     return 100.0 * right / len(keyed), "\n".join(notes)
@@ -68,11 +80,12 @@ def grade_submission(assignment_id: str, answer_text: str | None = None, profess
             if g.get(k):
                 parts.append(f"{k.title()}: " + "; ".join(str(x) for x in g[k]))
         feedback = "\n".join(p for p in parts if p)
-    # submit_assignment keeps the work in the assignment's data only when the score is None, so record it first
+    # the submission is recorded once (with its time); the grade is then recorded on its own, in the assignment's points
     if answer_text is not None:
         submit_assignment(assignment_id, None, text)
-    submit_assignment(assignment_id, round(score, 1), feedback)
-    return {"ok": True, "score": round(score, 1), "passed": score >= PASS_MARK, "feedback": feedback}
+    points = record_grade(assignment_id, score, feedback)
+    return {"ok": True, "score": round(score, 1), "points": points, "max_score": float(a.get("max_score") or 100),
+            "passed": score >= PASS_MARK, "feedback": feedback}
 
 
 def grade_pending(professor=None, course_id: str | None = None) -> list[dict]:

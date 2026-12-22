@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 
-from llm.providers import simple_complete
+from llm.providers import is_llm_error, simple_complete
 from core.database import (
     add_xp,
     get_course,
@@ -47,7 +47,7 @@ class ProfessorWorkflowMixin:
             progress_callback("Generating course outline...")
         outline_prompt = f"""Create a course outline for: {topics}
 Level: {level}
-Output JSON: {{"course_id": "PREFIX-101", "title": "...", "description": "...", "credits": 3, "module_titles": ["Module 1 title", "Module 2 title", ...]}}
+Output JSON: {{"course_id": "PREFIX-101", "title": "...", "description": "...", "credits": 3, "module_titles": ["First module title", "Second module title"]}}
 Generate {max(2, lectures_per_module)} to 8 module titles. Output ONLY valid JSON."""
         outline_raw = simple_complete(
             cfg, outline_prompt, timeout=request_timeout_s, retries=request_retries
@@ -59,6 +59,7 @@ Generate {max(2, lectures_per_module)} to 8 module titles. Output ONLY valid JSO
         outline = outline_resp.parsed_json
         course_id = outline.get("course_id", "COURSE-101")
         modules = []
+        skipped: list[str] = []
 
         module_titles = outline.get("module_titles", outline.get("modules", []))
         if isinstance(module_titles, list) and module_titles:
@@ -78,22 +79,30 @@ Generate {max(2, lectures_per_module)} to 8 module titles. Output ONLY valid JSO
 Module ID: {module_id}
 Output JSON: {{"module_id": "{module_id}", "title": "{module_title}", "lectures": [
   {{"lecture_id": "{module_id}-L1", "title": "...", "duration_min": 60, "learning_objectives": ["..."], "core_terms": ["..."],
-    "video_recipe": {{"scene_blocks": [{{"block_id": "A", "duration_s": 90, "narration_prompt": "...", "visual_prompt": "..."}}]}}
+    "assessment": {{"questions": [{{"prompt": "a question", "choices": ["A) one", "B) two", "C) three", "D) four"], "correct_answer": "B", "points": 1}}]}},
+    "coding_lab": {{"language": "python", "task": "a short hands-on exercise (only for technical subjects)", "deliverable": "file or output"}},
+    "video_recipe": {{"scene_blocks": [{{"block_id": "A", "duration_s": 90, "narration_prompt": "what the narrator says", "visual_prompt": "what is on screen"}}]}}
   }}
 ]}}
-Output ONLY valid JSON."""
-            mod_raw = simple_complete(
-                cfg, mod_prompt, timeout=request_timeout_s, retries=request_retries
-            )
-            mod_resp = self._wrap(mod_raw, cfg.provider, expect_json=True)
-            module_data = mod_resp.parsed_json
-            lectures = module_data.get("lectures") if isinstance(module_data, dict) else None
-            if not isinstance(lectures, list) or not lectures:
-                mod_resp.warnings.insert(
-                    0,
-                    f"Module {idx + 1}/{len(module_titles)} did not return any usable lectures; generation stopped.",
+Give every lecture 3-5 quiz questions with the correct answer letter. Output ONLY valid JSON (no comments, no "..." placeholders)."""
+            lectures, module_data, mod_resp = None, None, None
+            for _attempt in range(2):  # one more try before giving up on this module
+                mod_raw = simple_complete(
+                    cfg, mod_prompt, timeout=request_timeout_s, retries=request_retries
                 )
-                return mod_resp
+                mod_resp = self._wrap(mod_raw, cfg.provider, expect_json=True)
+                module_data = mod_resp.parsed_json
+                lectures = module_data.get("lectures") if isinstance(module_data, dict) else None
+                if isinstance(lectures, list) and lectures:
+                    break
+                if mod_resp.failed:  # the model is down or missing: another try will not help
+                    break
+            if not isinstance(lectures, list) or not lectures:
+                skipped.append(f"Module {idx + 1} ({module_title}): " + (mod_resp.warnings[0] if mod_resp and mod_resp.warnings else "no usable lectures"))
+                if mod_resp is not None and mod_resp.failed and not modules:
+                    mod_resp.warnings.insert(0, f"Module {idx + 1}/{len(module_titles)} failed and nothing was made yet; generation stopped.")
+                    return mod_resp
+                continue  # keep what was made; the missing module is reported
             modules.append(module_data)
             if small:
                 time.sleep(0.5)
@@ -106,13 +115,20 @@ Output ONLY valid JSON."""
             "modules": modules,
         }
         raw_json = json.dumps(full_course, indent=2)
+        if not modules:
+            resp = self._wrap(raw_json, cfg.provider, expect_json=True)
+            resp.parsed_json = None
+            resp.warnings = ["No module could be generated."] + skipped
+            return resp
         save_llm_generated(raw_json, "curriculum")
         add_xp(100, "Generated curriculum (chunked)", "llm_generate")
 
         if progress_callback:
-            progress_callback("Course generation complete!")
+            progress_callback("Course generation complete!" + (f" {len(skipped)} module(s) could not be made." if skipped else ""))
 
-        return self._wrap(raw_json, cfg.provider, expect_json=True)
+        resp = self._wrap(raw_json, cfg.provider, expect_json=True)
+        resp.warnings = skipped + resp.warnings
+        return resp
 
     def decompose_course(self, course_id: str, depth: int | None = None, pacing: str | None = None, progress_callback=None):
         """Decompose a course into sub-courses based on its modules."""
@@ -303,7 +319,8 @@ Output ONLY valid JSON."""
                     stored["lecture_sections"] += 1
         return stored
 
-    def plan_and_generate_course(self, course: dict, progress_callback=None):
+    def plan_and_generate_course(self, course: dict, progress_callback=None, tokens_per_lecture: int | None = None,
+                                 include_labs: bool | None = None):
         """Generate full course content using adaptive token-budget planner.
 
         Uses token_planner to compute exact outputs needed, then feeds them
@@ -322,6 +339,8 @@ Output ONLY valid JSON."""
             chunk_token_target=profile.chunk_token_target,
             overhead_tokens=500,
             model_family=profile.family,
+            tokens_per_lecture=tokens_per_lecture,
+            include_labs=include_labs,
         )
 
         if progress_callback:
@@ -332,7 +351,14 @@ Output ONLY valid JSON."""
             )
 
         def llm_call(task_type: str, prompt: str) -> str:
-            return simple_complete(cfg, prompt)
+            out = simple_complete(cfg, prompt)
+            if is_llm_error(out):  # a failure must count as a failure, never be stored as content
+                raise RuntimeError(out.strip()[:300])
+            if not str(out).strip():
+                raise RuntimeError("the model returned nothing")
+            if self.repair_json(str(out)) is None:
+                raise RuntimeError("the model's answer was not valid JSON")
+            return out
 
         lectures = {}
         for m in course.get("modules", []) or []:
@@ -370,7 +396,8 @@ Output ONLY valid JSON."""
             json.dumps({**queue.summary(), "stored": stored}, indent=2),
             "plan_generation",
         )
-        add_xp(200, f"Plan-generated {course.get('title', '?')}", "plan_gen")
+        if queue.success_count:
+            add_xp(200, f"Plan-generated {course.get('title', '?')}", "plan_gen")
 
         if progress_callback:
             progress_callback(

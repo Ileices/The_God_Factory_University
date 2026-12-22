@@ -56,6 +56,8 @@ def plan_course_generation(
     chunk_token_target: int,
     overhead_tokens: int = 500,
     model_family: str = "generic",
+    tokens_per_lecture: int | None = None,
+    include_labs: bool | None = None,
 ) -> GenerationPlan:
     """Build a GenerationPlan for a course given model constraints.
 
@@ -67,20 +69,29 @@ def plan_course_generation(
     - 1 output for jargon extraction per module
     """
     usable = compute_usable_output(max_output_tokens, overhead_tokens)
-    cid = course.get("course_id", "COURSE")
-    token_est = course.get("_token_estimate", {})
-    total_tokens = token_est.get("total_tokens", 2_000_000)
+    cid = course.get("course_id") or course.get("id") or "COURSE"
+    token_est = course.get("_token_estimate", {}) or {}
 
     tasks: list[GenerationTask] = []
     order = 0
 
-    # Tokens per lecture = total / num_lectures (approximate distribution)
     modules = course.get("modules", [])
     num_lectures = sum(len(m.get("lectures", [])) for m in modules)
-    tokens_per_lecture = total_tokens // max(num_lectures, 1)
+    # How much text one lecture gets: the caller's target, else the course's own estimate, else a written lecture of
+    # about 4,000 tokens (~3,000 words). The old default of 2,000,000 tokens per course planned >1,000 calls.
+    if not tokens_per_lecture:
+        if token_est.get("total_tokens") and num_lectures:
+            tokens_per_lecture = int(token_est["total_tokens"]) // num_lectures
+        else:
+            tokens_per_lecture = 4000
+    tokens_per_lecture = max(800, min(int(tokens_per_lecture), 16000))
+    if include_labs is None:  # technical courses get a coding lab per lecture
+        hay = " ".join([str(course.get("title", "")), str(course.get("description", ""))]).lower()
+        include_labs = any(w in hay for w in ("program", "coding", "code", "python", "software", "computer", "algorithm",
+                                               "data", "web", "javascript", "machine learning"))
 
-    # For small models, a single lecture may need multiple outputs
-    outputs_per_lecture = max(1, math.ceil(tokens_per_lecture / usable))
+    # A small model writes a long lecture in a few chained parts, never more than 4
+    outputs_per_lecture = max(1, min(4, math.ceil(tokens_per_lecture / usable)))
 
     for mod_idx, module in enumerate(modules):
         # One jargon extraction per module
@@ -93,8 +104,8 @@ def plan_course_generation(
         ))
         order += 1
 
-        for lec in module.get("lectures", []):
-            lid = lec.get("lecture_id", f"M{mod_idx + 1}-L?")
+        for lec_idx, lec in enumerate(module.get("lectures", [])):
+            lid = lec.get("lecture_id") or lec.get("id") or f"{cid}-M{mod_idx + 1}-L{lec_idx + 1}"
 
             # One (or more) output per lecture
             for chunk in range(outputs_per_lecture):
@@ -107,8 +118,8 @@ def plan_course_generation(
                 ))
                 order += 1
 
-            # Assessment — dedicated output
-            if lec.get("assessment"):
+            # Every lecture gets a quiz: it is what grades and credits are built on
+            if True:
                 tasks.append(GenerationTask(
                     task_type="quiz",
                     target_id=f"{lid}-QUIZ",
@@ -118,8 +129,8 @@ def plan_course_generation(
                 ))
                 order += 1
 
-            # Coding lab — dedicated output
-            if lec.get("coding_lab"):
+            # Coding lab — for technical courses or lectures that ask for one
+            if lec.get("coding_lab") or include_labs:
                 tasks.append(GenerationTask(
                     task_type="coding_lab",
                     target_id=f"{lid}-LAB",
@@ -143,7 +154,7 @@ def plan_course_generation(
     return GenerationPlan(
         course_id=cid,
         model_family=model_family,
-        total_estimated_tokens=total_tokens,
+        total_estimated_tokens=sum(t.estimated_tokens for t in tasks),
         usable_output_per_call=usable,
         tasks=sorted(tasks, key=lambda t: t.order),
     )

@@ -37,9 +37,11 @@ def test_provider(provider: str, api_key: str, model: str, base_url: str) -> dic
     )
     start = time.time()
     try:
-        result = chat(cfg, [{"role": "user", "content": "Respond with exactly: Hello from The God Factory University"}])
+        result = chat(cfg, [{"role": "user", "content": "Respond with exactly: Hello from The God Factory University"}], retries=1)
         elapsed = round((time.time() - start) * 1000)
         text = str(result)[:200]
+        if text.lstrip().startswith(("[LLM ERROR]", "[ERROR]")) or not text.strip():
+            raise RuntimeError(text.strip() or "the model returned nothing")
         tokens = estimate_tokens(text)
         save_setting(f"provider_status_{provider}", "green" if elapsed < 3000 else "yellow")
         return {"ok": True, "response": text, "latency_ms": elapsed, "tokens": tokens}

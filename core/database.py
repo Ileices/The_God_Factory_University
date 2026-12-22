@@ -48,6 +48,7 @@ from core.db_grades import (
 from core.db_assignments import (
     save_assignment as _save_assignment_raw,
     submit_assignment as _submit_assignment_raw,
+    record_grade as _record_grade_raw,
     start_assignment as _start_assignment_raw,
     get_assessment_hours as _get_assessment_hours_raw,
     flag_prove_it as _flag_prove_it_raw,
@@ -398,6 +399,13 @@ def submit_assignment(assignment_id: str, score: float | None, feedback: str = "
         _check_achievements_degrees,
     )
     log_activity("assignment_submit", metadata={"assignment_id": assignment_id, "graded": score is not None})
+
+
+def record_grade(assignment_id: str, percent: float, feedback: str = "") -> float:
+    """Record a grade (percent 0-100) without changing when the work was submitted; returns the points stored."""
+    points = _record_grade_raw(assignment_id, percent, feedback, tx, add_xp, unlock_achievement, _check_achievements_degrees)
+    log_activity("assignment_graded", metadata={"assignment_id": assignment_id, "percent": percent})
+    return points
 
 
 def start_assignment(assignment_id: str) -> None:

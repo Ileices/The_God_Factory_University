@@ -38,9 +38,14 @@ def _assignment_pct(row: dict) -> float | None:
     return (score / max_score) * 100
 
 
+EXAM_TYPES = ("exam", "final", "midterm", "final_exam", "capstone")
+
+
 def compute_gpa(tx_func) -> tuple[float, int]:
     with tx_func() as con:
-        rows = con.execute("SELECT score, max_score, weight FROM assignments WHERE submitted_at IS NOT NULL AND score IS NOT NULL").fetchall()
+        # only courses that still exist count (a deleted course's grades used to stay in the GPA)
+        rows = con.execute("SELECT a.score, a.max_score, a.weight FROM assignments a JOIN courses c ON c.id = a.course_id "
+                           "WHERE a.submitted_at IS NOT NULL AND a.score IS NOT NULL").fetchall()
     if not rows:
         return 0.0, 0
     total_points = 0.0
@@ -51,7 +56,9 @@ def compute_gpa(tx_func) -> tuple[float, int]:
         if pct is None:
             continue
         _, points = score_to_grade(pct)
-        weight = float(row["weight"] or 1.0)
+        weight = 1.0 if row["weight"] is None else float(row["weight"])  # weight 0 = practice: not counted
+        if weight <= 0:
+            continue
         total_points += points * weight
         total_weight += weight
         count += 1
@@ -95,6 +102,7 @@ def get_course_completion_audit(course_id: str, tx_func) -> dict:
     verified_assessments = 0
     capstone_completed = 0
     research_artifacts = 0
+    failed_exams = 0
 
     for assignment in assignments:
         pct = _assignment_pct(assignment)
@@ -102,7 +110,11 @@ def get_course_completion_audit(course_id: str, tx_func) -> dict:
             submitted_assignments += 1
         if pct is None:
             continue
-        weight = float(assignment.get("weight") or 1.0)
+        weight = 1.0 if assignment.get("weight") is None else float(assignment.get("weight"))
+        if weight <= 0:  # practice: graded for the student, not counted
+            continue
+        if assignment.get("type") in EXAM_TYPES and pct < PASSING_PCT:
+            failed_exams += 1
         weighted_total += pct * weight
         weighted_count += weight
         if pct >= PASSING_PCT:
@@ -118,7 +130,11 @@ def get_course_completion_audit(course_id: str, tx_func) -> dict:
     weighted_pct = round(weighted_total / weighted_count, 1) if weighted_count else 0.0
     lectures_complete = total_lectures > 0 and completed_lectures == total_lectures
     assessments_required = total_assignments > 0
-    assessments_complete = assessments_required and submitted_assignments == total_assignments and weighted_pct >= PASSING_PCT
+    # every counted item submitted, the weighted average at least the pass mark, and no failed exam averaged away
+    counted = [a for a in assignments if a.get("weight") is None or float(a.get("weight")) > 0]
+    counted_submitted = sum(1 for a in counted if a.get("submitted_at") is not None)
+    assessments_complete = (assessments_required and counted_submitted == len(counted) and weighted_pct >= PASSING_PCT
+                            and failed_exams == 0)
     mastery_ready = True
     if competency_rows:
         mastery_ready = all((row["avg_score"] or 0) / max(row["avg_max"] or 100, 1) * 100 >= PASSING_PCT for row in competency_rows)
@@ -141,6 +157,8 @@ def get_course_completion_audit(course_id: str, tx_func) -> dict:
         "assessments_required": assessments_required,
         "mastery_ready": mastery_ready,
         "verified_complete": verified_complete,
+        "assessments_complete": assessments_complete,
+        "failed_exams": failed_exams,
         "official_credits": float(course_row["credits"] or 0) if verified_complete else 0.0,
         "activity_credits": activity_credits,
     }

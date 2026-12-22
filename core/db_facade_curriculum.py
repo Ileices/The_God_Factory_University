@@ -32,12 +32,21 @@ def make_curriculum_facade(*,
                       source: str = "imported", parent_course_id: str | None = None,
                       depth_level: int = 0, depth_target: int = 0, pacing: str = "standard",
                       is_jargon_course: int = 0, jargon: str | None = None) -> None:
+        if parent_course_id and parent_course_id == course_id:
+            raise ValueError(f"course {course_id} cannot be its own parent")
+        # an upsert, not INSERT OR REPLACE: a replace deletes the row, and with foreign keys on that cascade-deleted
+        # every module and lecture of the course (and reset subject, credit hours and created_at)
         with tx() as con:
             con.execute(
-                "INSERT OR REPLACE INTO courses "
+                "INSERT INTO courses "
                 "(id,title,description,credits,data,source,parent_course_id,depth_level,"
                 "depth_target,pacing,is_jargon_course,jargon) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET title=excluded.title, description=excluded.description, "
+                "credits=excluded.credits, data=excluded.data, source=excluded.source, "
+                "parent_course_id=excluded.parent_course_id, depth_level=excluded.depth_level, "
+                "depth_target=excluded.depth_target, pacing=excluded.pacing, "
+                "is_jargon_course=excluded.is_jargon_course, jargon=excluded.jargon",
                 (course_id, title, description, credits, json.dumps(data), source,
                  parent_course_id, depth_level, depth_target, pacing,
                  is_jargon_course, jargon),
@@ -45,16 +54,25 @@ def make_curriculum_facade(*,
 
     def upsert_module(module_id: str, course_id: str, title: str, order_index: int, data: dict) -> None:
         with tx() as con:
+            owner = con.execute("SELECT course_id FROM modules WHERE id=?", (module_id,)).fetchone()
+            if owner and owner["course_id"] != course_id:  # never take another course's module
+                raise ValueError(f"module id {module_id} already belongs to course {owner['course_id']}")
             con.execute(
-                "INSERT OR REPLACE INTO modules (id,course_id,title,order_index,data) VALUES (?,?,?,?,?)",
+                "INSERT INTO modules (id,course_id,title,order_index,data) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET title=excluded.title, order_index=excluded.order_index, data=excluded.data",
                 (module_id, course_id, title, order_index, json.dumps(data)),
             )
 
     def upsert_lecture(lecture_id: str, module_id: str, course_id: str, title: str,
                        duration_min: int, order_index: int, data: dict) -> None:
         with tx() as con:
+            owner = con.execute("SELECT course_id FROM lectures WHERE id=?", (lecture_id,)).fetchone()
+            if owner and owner["course_id"] != course_id:  # never take another course's lecture
+                raise ValueError(f"lecture id {lecture_id} already belongs to course {owner['course_id']}")
             con.execute(
-                "INSERT OR REPLACE INTO lectures (id,module_id,course_id,title,duration_min,order_index,data) VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO lectures (id,module_id,course_id,title,duration_min,order_index,data) VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET module_id=excluded.module_id, title=excluded.title, "
+                "duration_min=excluded.duration_min, order_index=excluded.order_index, data=excluded.data",
                 (lecture_id, module_id, course_id, title, duration_min, order_index, json.dumps(data)),
             )
 
@@ -84,7 +102,15 @@ def make_curriculum_facade(*,
         return dict(row) if row else None
 
     def delete_course(course_id: str) -> None:
+        """Delete a course with everything that belongs to it, so its old grades stop counting in the GPA."""
         with tx() as con:
+            lids = [r["id"] for r in con.execute("SELECT id FROM lectures WHERE course_id=?", (course_id,)).fetchall()]
+            con.execute("DELETE FROM assignments WHERE course_id=?", (course_id,))
+            for lid in lids:
+                con.execute("DELETE FROM progress WHERE lecture_id=?", (lid,))
+            con.execute("DELETE FROM lectures WHERE course_id=?", (course_id,))
+            con.execute("DELETE FROM modules WHERE course_id=?", (course_id,))
+            con.execute("UPDATE courses SET parent_course_id=NULL WHERE parent_course_id=?", (course_id,))
             con.execute("DELETE FROM courses WHERE id=?", (course_id,))
 
     def get_child_courses(parent_id: str) -> list[dict]:

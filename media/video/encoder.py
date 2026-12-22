@@ -27,12 +27,45 @@ def _slug(text: str) -> str:
     return re.sub(r"_+", "_", text).strip("_")
 
 
+def _with_ids(lecture_data: dict) -> dict:
+    """Lecture data as stored has no course/module ids: renders started by tools and pipelines went to
+    unknown_course/unknown_module, where Lecture Studio never looks. Fill them from the database."""
+    data = dict(lecture_data)
+
+    def _fill(d: dict, k: str, v) -> None:
+        if not d.get(k) and v:
+            d[k] = v
+    lid = data.get("lecture_id") or data.get("id")
+    if not lid or (data.get("course_id") and data.get("module_id") and data.get("module_title")):
+        return data
+    try:
+        from core.database import get_course, get_lecture, tx
+        row = get_lecture(lid)
+        if not row:
+            return data
+        _fill(data, "lecture_id", lid)
+        _fill(data, "title", row.get("title"))
+        _fill(data, "course_id", row.get("course_id"))
+        _fill(data, "module_id", row.get("module_id"))
+        course = get_course(row.get("course_id")) or {}
+        _fill(data, "course_title", course.get("title", ""))
+        with tx() as con:
+            m = con.execute("SELECT title FROM modules WHERE id=?", (row.get("module_id"),)).fetchone()
+        if m:
+            _fill(data, "module_title", m["title"])
+    except Exception:
+        pass
+    return data
+
+
 def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = False,
                    fps: int | None = None, width: int | None = None, height: int | None = None,
                    suffix: str = "", output_mode: str = "full") -> list[Path]:
     """Render a lecture to one (or more) MP4 files."""
     from media.video.scene_builder import assemble_clips, build_scene_clip, load_vfx_config
 
+    lecture_data = _with_ids(lecture_data)
+    output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     _render_t0 = time.time()
     lid = lecture_data.get("lecture_id", lecture_data.get("id", "lec"))
@@ -138,13 +171,16 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
     if not clips:
         log_error(f"No valid clips for {lid} — nothing to render",
                   category="render", error_id="NO_CLIPS")
-        return outputs
+        # an empty result used to be reported as a success by every caller (or crash them on outs[0])
+        raise RuntimeError(f"no scene of lecture {lid} could be rendered ({len(failed_scenes)} failed); "
+                           "see logs/university.log (usually text-to-speech: check Media Setup)")
 
     if chunk_by_scene:
         for scene, clip in clips:
             out = get_scene_video_path(lecture_data, str(scene.get("block_id", "X")), output_dir, suffix=suffix)
             out.parent.mkdir(parents=True, exist_ok=True)
             clip.write_videofile(str(out), fps=actual_fps, codec="libx264", audio_codec="aac",
+                                 temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"),
                                  ffmpeg_params=ffmpeg_params, verbose=False, logger=None)
             clip.close()
             outputs.append(out)
@@ -153,6 +189,7 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
         out = get_full_video_path(lecture_data, output_dir, suffix=suffix)
         out.parent.mkdir(parents=True, exist_ok=True)
         final.write_videofile(str(out), fps=actual_fps, codec="libx264", audio_codec="aac",
+                              temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"),
                               ffmpeg_params=ffmpeg_params, verbose=False, logger=None)
         final.close()
         outputs.append(out)

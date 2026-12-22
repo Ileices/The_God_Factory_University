@@ -12,6 +12,7 @@ from llm.providers import (
     cfg_from_settings,
     chat,
     estimate_tokens,
+    is_llm_error,
     simple_complete,
 )
 from core.database import (
@@ -36,6 +37,11 @@ class ProfessorResponse:
 
     def __str__(self) -> str:
         return self.raw_text
+
+    @property
+    def failed(self) -> bool:
+        """The model did not answer (its error text is in raw_text); nothing from this response may be saved."""
+        return is_llm_error(self.raw_text)
 
 
 PROFESSOR_SYSTEM = """You are Professor Ileices of The God Factory University.
@@ -162,7 +168,15 @@ class ProfessorBaseMixin:
         cfg = self._cfg()
         caps = PROVIDER_CAPABILITIES.get(cfg.provider, {})
         ctx_window = caps.get("context_window", 4096)
-        budget = int(ctx_window * 0.75)
+        if cfg.provider == "ollama":  # Ollama is called with the context size of the setting llm_num_ctx
+            try:
+                from core.database import get_setting
+                ctx_window = int(get_setting("llm_num_ctx", 16384) or 16384)
+            except Exception:
+                pass
+        # the system prompt and the answer need room too
+        budget = int(ctx_window * 0.75) - estimate_tokens(cfg.system_prompt or "") - int(cfg.max_tokens or 0) // 2
+        budget = max(512, budget)
 
         total = sum(estimate_tokens(m["content"]) for m in messages)
         if total <= budget:
@@ -207,6 +221,9 @@ class ProfessorBaseMixin:
         """Build a ProfessorResponse, optionally parsing JSON."""
         parsed = None
         warnings: list[str] = []
+        if is_llm_error(raw):
+            return ProfessorResponse(raw_text=raw, parsed_json=None, provider_used=provider,
+                                     warnings=["The model did not answer: " + raw.strip()[:300]])
         if expect_json:
             parsed, warnings = self._safe_parse_json(raw)
             if parsed and isinstance(parsed, dict):
@@ -234,10 +251,10 @@ class ProfessorBaseMixin:
         def _try_literal_eval(text: str) -> str | None:
             try:
                 parsed = ast.literal_eval(text)
-            except (ValueError, SyntaxError):
+                if isinstance(parsed, (dict, list)):
+                    return json.dumps(parsed)  # a "..." copied from an example prompt becomes Ellipsis and fails here
+            except Exception:
                 return None
-            if isinstance(parsed, (dict, list)):
-                return json.dumps(parsed)
             return None
 
         def _strip_code_fences(text: str) -> str:
@@ -347,7 +364,8 @@ class ProfessorBaseMixin:
         """General Socratic dialogue."""
         result, provider = self._record_and_call(question, stream=stream)
         if not stream:
-            append_chat(self.session_id, "assistant", str(result))
+            if not is_llm_error(result):  # an error is shown, never kept as the Professor's words
+                append_chat(self.session_id, "assistant", str(result))
             return self._wrap(str(result), provider)
         return result
 
@@ -362,7 +380,10 @@ class ProfessorBaseMixin:
         except TypeError:
             full = str(gen)
             yield full
-        append_chat(self.session_id, "assistant", full)
+        if full.strip() and not is_llm_error(full):
+            append_chat(self.session_id, "assistant", full)
+        elif is_llm_error(full):
+            raise RuntimeError(full.strip())
 
     def _is_small_context(self) -> bool:
         """Check if current provider has a small context window (<=8K)."""

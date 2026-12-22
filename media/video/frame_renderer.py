@@ -94,6 +94,12 @@ def build_frame_renderer(lecture: dict, scene: dict, particles: list[tuple],
     visual_text = scene.get("visual_prompt", "")
     keywords = lecture.get("core_terms", [])[:8]
     module_title = lecture.get("module_title", "")
+    # scan lines as a real 12% darkening of every 4th row (a drawn line ignores alpha on an RGB image: it was solid black)
+    _scan_black = Image.new("RGB", (W, H), (0, 0, 0))
+    _scan_mask = Image.new("L", (W, H), 0)
+    _sm = ImageDraw.Draw(_scan_mask)
+    for _y in range(0, H, 4):
+        _sm.line([(0, _y), (W, _y)], fill=30)
 
     def make_frame(t: float) -> np.ndarray:
         # Use AI-generated background if available, otherwise gradient
@@ -117,8 +123,7 @@ def build_frame_renderer(lecture: dict, scene: dict, particles: list[tuple],
             _draw_particles(draw, particles, t, W, H)
 
         # Scan-line overlay (every 4 pixels)
-        for y in range(0, H, 4):
-            draw.line([(0, y), (W, y)], fill=(0, 0, 0, 30))
+        img.paste(_scan_black, (0, 0), _scan_mask)
 
         # ── Outer border with pulse ──────────────────────────────────────────
         pulse_val = int(160 + 80 * math.sin(t * 2.0))

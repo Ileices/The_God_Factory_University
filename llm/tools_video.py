@@ -250,7 +250,7 @@ def render_lecture_tool(lecture_id: str) -> dict:
     data = json.loads(lecture.get("data") or "{}")
     data.setdefault("lecture_id", lecture_id)
     data.setdefault("title", lecture.get("title", "Lecture"))
-    output_dir = Path(__file__).resolve().parent.parent / "exports" / "renders"
+    output_dir = Path(__file__).resolve().parent.parent / "exports"  # where Lecture Studio looks for videos
     try:
         paths = _render(data, output_dir)
         return {"status": "rendered", "files": [str(path) for path in paths]}

@@ -9,26 +9,85 @@ import time
 from datetime import datetime
 
 
+# what the student did lives in the assignment's data too: a re-import of the course must never erase it
+_STUDENT_DATA_KEYS = ("student_submission", "grading_status", "submitted_text_at", "attempts", "graded_at")
+
+
 def save_assignment(assignment: dict, tx_func) -> None:
+    """Create or update an assignment's content. The student's score, feedback, submission, timing and attempts are
+    never touched here (INSERT OR REPLACE used to wipe them on every re-import)."""
+    data = dict(assignment.get("data") or {})
     with tx_func() as con:
+        old = con.execute("SELECT data FROM assignments WHERE id=?", (assignment["id"],)).fetchone()
+        if old and old["data"]:
+            try:
+                prev = json.loads(old["data"]) or {}
+            except (json.JSONDecodeError, TypeError, ValueError):
+                prev = {}
+            for k in _STUDENT_DATA_KEYS:
+                if k in prev:
+                    data[k] = prev[k]
+        cols = {r[1] for r in con.execute("PRAGMA table_info(assignments)").fetchall()}
+        row = {
+            "id": assignment["id"],
+            "lecture_id": assignment.get("lecture_id"),
+            "course_id": assignment.get("course_id"),
+            "title": assignment["title"],
+            "description": assignment.get("description", ""),
+            "type": assignment.get("type", "quiz"),
+            "due_at": assignment.get("due_at"),
+            "max_score": assignment.get("max_score", 100) or 100,
+            "data": json.dumps(data),
+            "weight": 1.0 if assignment.get("weight") is None else assignment.get("weight"),
+            "term_id": assignment.get("term_id"),
+        }
+        if "ai_policy" in cols and assignment.get("ai_policy"):
+            row["ai_policy"] = assignment["ai_policy"]
+        names = list(row)
+        updates = ",".join(f"{c}=excluded.{c}" for c in names if c != "id")
         con.execute(
-            """INSERT OR REPLACE INTO assignments
-               (id,lecture_id,course_id,title,description,type,due_at,max_score,data,weight,term_id)
-               VALUES (:id,:lecture_id,:course_id,:title,:description,:type,:due_at,:max_score,:data,:weight,:term_id)""",
-            {
-                "id": assignment["id"],
-                "lecture_id": assignment.get("lecture_id"),
-                "course_id": assignment.get("course_id"),
-                "title": assignment["title"],
-                "description": assignment.get("description", ""),
-                "type": assignment.get("type", "quiz"),
-                "due_at": assignment.get("due_at"),
-                "max_score": assignment.get("max_score", 100),
-                "data": json.dumps(assignment.get("data", {})),
-                "weight": assignment.get("weight", 1.0),
-                "term_id": assignment.get("term_id"),
-            },
+            f"INSERT INTO assignments ({','.join(names)}) VALUES ({','.join(':' + c for c in names)}) "
+            f"ON CONFLICT(id) DO UPDATE SET {updates}",
+            row,
         )
+
+
+def record_grade(assignment_id: str, percent: float, feedback: str, tx_func, add_xp_fn=None, unlock_fn=None,
+                 check_degrees_fn=None) -> float:
+    """Record a grade given as a percent (0-100) in the assignment's own points (score / max_score is what credits,
+    GPA and degrees read). Only the grade changes: when the work was submitted (and so any late penalty) stays as it
+    was. XP for a grade is given once, the first time the work is graded."""
+    now = time.time()
+    with tx_func() as con:
+        row = con.execute("SELECT max_score, due_at, submitted_at, score, data FROM assignments WHERE id=?",
+                          (assignment_id,)).fetchone()
+        if not row:
+            raise KeyError(f"no assignment {assignment_id}")
+        max_score = float(row["max_score"] or 100) or 100.0
+        submitted = row["submitted_at"] or now
+        late_penalty = 0.0
+        if row["due_at"] and submitted > row["due_at"]:
+            late_penalty = min((submitted - row["due_at"]) / 86400.0 * 10.0, 50.0)
+        pct = max(0.0, min(100.0, float(percent)))
+        pct = max(pct - pct * late_penalty / 100.0, 0.0)
+        points = round(pct / 100.0 * max_score, 3)
+        try:
+            data = json.loads(row["data"] or "{}") or {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            data = {}
+        first = row["score"] is None
+        data["grading_status"] = "graded"
+        data["graded_at"] = now
+        data["attempts"] = int(data.get("attempts", 0)) + (1 if first else 0)
+        con.execute("UPDATE assignments SET score=?, feedback=?, late_penalty=?, submitted_at=?, data=? WHERE id=?",
+                    (points, feedback, late_penalty, submitted, json.dumps(data), assignment_id))
+    if first and add_xp_fn:
+        add_xp_fn(50, f"Graded assignment {assignment_id}", "assignment")
+    if unlock_fn and points >= max_score:
+        unlock_fn("perfect_score")
+    if check_degrees_fn:
+        check_degrees_fn()
+    return points
 
 
 def submit_assignment(assignment_id: str, score: float | None, feedback: str,

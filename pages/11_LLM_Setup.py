@@ -145,15 +145,24 @@ The Ollama service starts automatically after installation.
         # Auto-detect Ollama
         st.markdown("---")
         st.markdown("**Auto-Detection:**")
-        ollama_running = check_local_service("http://localhost:11434")
+        from llm.providers import ollama_host as _ollama_host
+        _saved_host = _ollama_host(get_setting("llm_base_url", "") if get_setting("llm_provider", "") == "ollama" else "")
+        ollama_url = st.text_input(
+            "Ollama server address:", value=_saved_host, key="ollama_server_address",
+            help="This computer is http://localhost:11434. To use a stronger computer on your network (for example "
+                 "a GPU PC), enter its address, like http://192.168.1.50:11434.",
+        ).strip().rstrip("/") or "http://localhost:11434"
+        if ollama_url.endswith("/v1"):
+            ollama_url = ollama_url[:-3]
+        ollama_running = check_local_service(ollama_url)
         if ollama_running:
-            _hp = ping_local_health("http://localhost:11434")
+            _hp = ping_local_health(ollama_url)
             _ping_txt = f" (ping: {_hp['latency_ms']}ms)" if _hp else ""
-            st.success(f"Ollama service detected at localhost:11434{_ping_txt}")
+            st.success(f"Ollama service detected at {ollama_url}{_ping_txt}")
             # Try to list models
             try:
                 from llm.providers import list_ollama_models
-                models = list_ollama_models()
+                models = list_ollama_models(ollama_url)
                 if models:
                     st.markdown(f"**Installed models**: {', '.join(models)}")
                     selected_model = st.selectbox("Choose a model:", models)
@@ -167,8 +176,8 @@ The Ollama service starts automatically after installation.
                 save_setting("llm_provider", "ollama")
                 save_setting("llm_model", selected_model)
                 save_setting("llm_api_key", "ollama")
-                save_setting("llm_base_url", "http://localhost:11434/v1")
-                result = test_provider("ollama", "ollama", selected_model, "http://localhost:11434/v1")
+                save_setting("llm_base_url", ollama_url + "/v1")
+                result = test_provider("ollama", "ollama", selected_model, ollama_url + "/v1")
                 if result["ok"]:
                     play_sfx("success")
                     st.success(f"Ollama is working. Response in {result['latency_ms']}ms · ~{result['tokens']} tokens")
@@ -177,8 +186,8 @@ The Ollama service starts automatically after installation.
                     st.error(f"Test failed: {result['error']}")
         else:
             st.warning(
-                "Ollama not detected. Make sure it is installed and running. "
-                "After installing, restart this page."
+                f"Ollama not detected at {ollama_url}. Make sure it is installed and running there "
+                "(another computer must allow network access: OLLAMA_HOST=0.0.0.0). After installing, restart this page."
             )
 
         # Pull a model directly from the UI
@@ -193,9 +202,9 @@ The Ollama service starts automatically after installation.
                     with st.spinner(f"Pulling {pull_model} — this may take several minutes..."):
                         try:
                             resp = _req.post(
-                                "http://localhost:11434/api/pull",
+                                ollama_url + "/api/pull",
                                 json={"name": pull_model},
-                                timeout=600,
+                                timeout=3600,
                                 stream=True,
                             )
                             resp.raise_for_status()
@@ -204,6 +213,8 @@ The Ollama service starts automatically after installation.
                                 if line:
                                     import json as _json
                                     data = _json.loads(line)
+                                    if data.get("error"):
+                                        raise RuntimeError(data["error"])
                                     status_area.text(data.get("status", ""))
                             play_sfx("success")
                             st.success(f"Successfully pulled {pull_model}")
@@ -391,7 +402,7 @@ with st.expander("All Providers At a Glance"):
 """)
     st.markdown("**Quick Switch** — activate a previously configured provider:")
     _switch_providers = [
-        ("ollama", "llama3", "http://localhost:11434/v1"),
+        ("ollama", None, None),
         ("groq", None, None),
         ("github", None, None),
         ("openai", None, None),
@@ -401,11 +412,23 @@ with st.expander("All Providers At a Glance"):
     for _sw_col, (_sw_key, _sw_model, _sw_url) in zip(_sw_cols, _switch_providers):
         with _sw_col:
             if st.button(_sw_key.title(), key=f"switch_{_sw_key}", use_container_width=True):
+                # each provider keeps its own model and address; switching never sends one provider's
+                # requests to another's address
+                _prev = get_setting("llm_provider", "")
+                if _prev and _prev != _sw_key:
+                    save_setting(f"llm_model__{_prev}", get_setting("llm_model", ""))
+                    save_setting(f"llm_base_url__{_prev}", get_setting("llm_base_url", ""))
                 save_setting("llm_provider", _sw_key)
-                if _sw_model:
-                    save_setting("llm_model", _sw_model)
-                if _sw_url:
-                    save_setting("llm_base_url", _sw_url)
+                _cat = PROVIDER_CATALOGUE.get(_sw_key, {})
+                save_setting("llm_base_url", get_setting(f"llm_base_url__{_sw_key}", "") or _cat.get("base_url", ""))
+                _model = get_setting(f"llm_model__{_sw_key}", "")
+                if not _model and _sw_key == "ollama":
+                    from llm.providers import list_ollama_models
+                    _installed = list_ollama_models(get_setting("llm_base_url", ""))
+                    _model = _installed[0] if _installed else ""
+                if not _model:
+                    _model = (_cat.get("default_models") or [""])[0]
+                save_setting("llm_model", _model)
                 st.rerun()
 
 # ─── Quick Recommendation ─────────────────────────────────────────────────────
