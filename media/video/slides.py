@@ -17,7 +17,7 @@ import re
 from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 from media.captions import Cue, Word
 
@@ -390,6 +390,7 @@ def build_frames(slide: Slide, words: list[Word], cues: list[Cue], duration: flo
         at[0] = 0.0
     fade = 0.28
     cache: dict = {"key": None, "frame": None}
+    bar = int(H - u * 0.9)  # the progress line is painted on a copy of the finished picture: most frames differ in nothing else
     starts = [c.start for c in cues]
     a, b, full = scene_starts or (0.0, duration, duration)
 
@@ -405,17 +406,21 @@ def build_frames(slide: Slide, words: list[Word], cues: list[Cue], duration: flo
         mix = round(mix * 6) / 6
         ci, wi = caption_at(t) if burn else (-1, 0)
         px = int(W * min((a + t) / max(full, 0.1), 1.0))
-        key = (n, mix, ci, wi, px)
-        if key == cache["key"]:
-            return cache["frame"]
+        key = (n, mix, ci, wi)
+        if key != cache["key"]:
+            cache.update(key=key, frame=_picture(n, mix, ci, wi))
+        frame = cache["frame"].copy()
+        frame[bar:, :px] = accent
+        return frame
+
+    accent = np.array(ImageColor.getrgb(INK["accent"]) if isinstance(INK["accent"], str) else INK["accent"][:3], np.uint8)
+
+    def _picture(n: int, mix: float, ci: int, wi: int) -> np.ndarray:
         im = slide.stage(n) if mix >= 1.0 else Image.blend(slide.stage(n - 1), slide.stage(n), mix)
         im = im.copy()
         if ci >= 0:
             draw_caption(im, cues[ci], wi, W, H)
-        d = ImageDraw.Draw(im)
-        d.rectangle([0, H - u * 0.9, W, H], fill=(28, 38, 68))
-        d.rectangle([0, H - u * 0.9, px, H], fill=INK["accent"])
-        cache.update(key=key, frame=np.asarray(im))
-        return cache["frame"]
+        ImageDraw.Draw(im).rectangle([0, bar, W, H], fill=(28, 38, 68))
+        return np.asarray(im)
 
     return make_frame

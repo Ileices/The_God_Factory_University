@@ -5,9 +5,13 @@ used with, because each has its own words for "quality", and a driver can be the
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import tempfile
+import time
 from functools import lru_cache
+from pathlib import Path
 
 COMMON = ["-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 CPU = ("libx264", ["-preset", "veryfast", "-crf", "20", *COMMON])
@@ -30,6 +34,23 @@ def best_encoder() -> tuple[str, list[str]]:
     """(codec, its options). GFU_ENCODER=cpu turns the graphics card off."""
     if os.environ.get("GFU_ENCODER", "").lower() == "cpu":
         return CPU
+    # trying them takes seconds, and every render is a program of its own: the answer is kept for a day, for this ffmpeg
+    memo = Path(tempfile.gettempdir()) / "gfu_video_encoder.json"
+    try:
+        known = json.loads(memo.read_text(encoding="utf-8"))
+        if known["ffmpeg"] == ffmpeg_exe() and 0 <= time.time() - known["ts"] < 86400:
+            return next((c for c in CANDIDATES if c[0] == known["codec"]), CPU)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        pass
+    found = _try_all()
+    try:
+        memo.write_text(json.dumps({"ffmpeg": ffmpeg_exe(), "ts": time.time(), "codec": found[0]}), encoding="utf-8")
+    except (OSError, RuntimeError):
+        pass
+    return found
+
+
+def _try_all() -> tuple[str, list[str]]:
     flags = {"creationflags": 0x08000000} if os.name == "nt" else {}
     for codec, args in CANDIDATES:
         try:

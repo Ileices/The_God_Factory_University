@@ -323,13 +323,17 @@ def test_scene_list_undo_and_editing_suggestions():
     assert out == scenes and not any(did.values()), "a bad answer changes nothing"
 
 
-def test_encoder_falls_back_to_the_processor(monkeypatch):
+def test_encoder_falls_back_to_the_processor(monkeypatch, tmp_path):
     from media import hw_detect
     monkeypatch.setenv("GFU_ENCODER", "cpu")
     hw_detect.best_encoder.cache_clear()
     assert hw_detect.best_encoder() == hw_detect.CPU
     monkeypatch.delenv("GFU_ENCODER")
     monkeypatch.setattr(hw_detect, "ffmpeg_exe", lambda: "no-such-ffmpeg")
+    monkeypatch.setattr(hw_detect.tempfile, "gettempdir", lambda: str(tmp_path))
     hw_detect.best_encoder.cache_clear()
     assert hw_detect.best_encoder() == hw_detect.CPU
+    monkeypatch.setattr(hw_detect, "_try_all", lambda: 1 / 0)
+    hw_detect.best_encoder.cache_clear()
+    assert hw_detect.best_encoder() == hw_detect.CPU, "the second program uses what the first one found"
     hw_detect.best_encoder.cache_clear()
