@@ -82,10 +82,20 @@ def synth_tts(text: str, out_path: Path, voice_id: str = "en-US-AriaNeural", rat
 
 def _synth_edge_tts(text: str, out_path: Path, voice: str, rate: str, pitch: str) -> None:
     import edge_tts
+    from media.captions import save_timing
 
     async def _run():
-        communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-        await communicate.save(str(out_path))
+        # the service says when each word is spoken: captions follow the voice instead of guessing
+        communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, boundary="WordBoundary")
+        words = []
+        with open(out_path, "wb") as f:
+            async for part in communicate.stream():
+                if part["type"] == "audio":
+                    f.write(part["data"])
+                elif part["type"] == "WordBoundary":
+                    a = part["offset"] / 1e7
+                    words.append((part["text"], a, a + part["duration"] / 1e7))
+        save_timing(out_path, words)
 
     try:
         loop = asyncio.get_event_loop()

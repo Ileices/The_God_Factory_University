@@ -72,6 +72,8 @@ def check_mastery(course_id: str, tx_func, min_pct: float = 70.0) -> dict:
         "mastered": mastered_levels,
         "failed": failed_levels,
         "untested": untested_levels,
-        "is_complete": len(failed_levels) == 0 and len(untested_levels) == 0,
+        # every level tested so far is mastered, and at least three were tested (demanding all six meant no course,
+        # and so no qualification, could ever count: few subjects test "create" and "evaluate" in one course)
+        "is_complete": len(failed_levels) == 0 and len(mastered_levels) >= 3,
         "profile": profile,
     }

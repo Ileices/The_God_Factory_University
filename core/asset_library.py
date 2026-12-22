@@ -20,7 +20,8 @@ from pathlib import Path
 from core.sqlite_compat import connect_database
 
 _ROOT = Path(__file__).resolve().parent.parent
-_DB_PATH = _ROOT / "data" / "asset_library.db"
+from core.paths import DATA as _DATA  # noqa: E402
+_DB_PATH = _DATA / "asset_library.db"
 
 
 def _ensure_db() -> sqlite3.Connection:

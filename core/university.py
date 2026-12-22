@@ -16,6 +16,7 @@ This module adds the "university plumbing" that a real educational platform need
 from __future__ import annotations
 
 import json
+import re
 import math
 import time
 from datetime import datetime, timedelta
@@ -149,7 +150,7 @@ def check_prerequisites_met(course_id: str) -> tuple[bool, list[str]]:
         # Check if all lectures in the prereq course are completed
         db = _db()
         modules = db.get_modules(pid)
-        all_done = True
+        all_done = any(db.get_lectures(m["id"]) for m in modules)  # a course that is not in the library was not taken
         for m in modules:
             lectures = db.get_lectures(m["id"])
             for lec in lectures:
@@ -316,35 +317,42 @@ def delete_flashcard(card_id: int) -> None:
         con.execute("DELETE FROM flashcards WHERE id=?", (card_id,))
 
 
+def _meaning_of(term: str, data: dict) -> str:
+    """What a term means: the lecture's glossary, else the sentence of the lecture that explains it, else ""."""
+    for g in data.get("glossary") or []:
+        if isinstance(g, dict) and str(g.get("term", "")).lower() == term.lower() and g.get("meaning"):
+            return str(g["meaning"])
+    if isinstance(data.get("term_definitions"), dict) and data["term_definitions"].get(term):
+        return str(data["term_definitions"][term])
+    text = ""
+    if data.get("seed_file") and Path(str(data["seed_file"])).is_file():
+        text = Path(str(data["seed_file"])).read_text(encoding="utf-8", errors="replace")
+    text += "\n" + "\n".join(str(b.get("narration_prompt", "")) for b in (data.get("video_recipe") or {}).get("scene_blocks") or [] if isinstance(b, dict))
+    text = re.sub(r"```[\s\S]*?```", " ", text)
+    best = ""
+    for sent in re.split(r"(?<=[.!?])\s+|\n+", text):
+        sent = re.sub(r"[*_`#>]", "", sent).strip(" -")
+        if re.search(r"\b" + re.escape(term) + r"\b", sent, re.I) and 5 <= len(sent.split()) <= 45:
+            if re.search(r"\b" + re.escape(term) + r"\b[^.]{0,20}\b(is|are|means|refers|lets|holds|stores|allows)\b", sent, re.I):
+                return sent  # a defining sentence
+            best = best or sent
+    return best
+
+
 def generate_flashcards_from_lecture(lecture_id: str) -> list[int]:
-    """Auto-generate flashcards from a lecture's core terms."""
+    """Flashcards for a lecture's key terms, with what each term means on the back. A term the lecture never explains
+    gets no card (the old cards all said "review your lecture notes"), and running it again adds nothing twice."""
     lec = _db().get_lecture(lecture_id)
     if not lec:
         return []
     data = json.loads(lec.get("data") or "{}")
-    terms = data.get("core_terms", [])
-    objectives = data.get("learning_objectives", [])
-    course_id = lec.get("course_id", "")
+    have = {c["front"] for c in get_all_flashcards(lec.get("course_id", ""))}
     card_ids = []
-
+    terms = list(dict.fromkeys([str(t) for t in data.get("core_terms", [])] + [str(g.get("term")) for g in data.get("glossary") or [] if isinstance(g, dict)]))
     for term in terms:
-        cid = create_flashcard(
-            front=f"Define: {term}",
-            back=f"A key concept from '{lec['title']}'. Review your lecture notes for the full definition.",
-            lecture_id=lecture_id,
-            course_id=course_id,
-        )
-        card_ids.append(cid)
-
-    for obj in objectives[:5]:
-        cid = create_flashcard(
-            front=f"Explain: {obj}",
-            back=f"Learning objective from '{lec['title']}'.",
-            lecture_id=lecture_id,
-            course_id=course_id,
-        )
-        card_ids.append(cid)
-
+        front, back = f"What does \"{term}\" mean?", _meaning_of(term, data)
+        if back and front not in have:
+            card_ids.append(create_flashcard(front, back, lecture_id, lec.get("course_id", "")))
     return card_ids
 
 

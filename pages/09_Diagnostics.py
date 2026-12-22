@@ -45,7 +45,7 @@ with col1:
 with col2:
     st.markdown("**Working Directory**")
     st.code(str(ROOT), language="text")
-    db_path = ROOT / "university.db"
+    from core.paths import DB_PATH as db_path
     if db_path.exists():
         st.markdown(f"DB size: **{db_path.stat().st_size / 1024:.1f} KB**")
     else:

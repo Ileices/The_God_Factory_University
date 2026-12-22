@@ -212,3 +212,93 @@ def test_quiz_answers_match_by_letter_or_text():
     from core.grading import _same_answer
     assert _same_answer("B", "4", ["A) 3", "B) 4"]) and _same_answer("4", "B", ["A) 3", "B) 4"])
     assert not _same_answer("", "B", ["A) 3", "B) 4"]) and not _same_answer("A", "B", ["A) 3", "B) 4"])
+
+
+# ---------------------------------------------------------------- student services and video (2026-12-22)
+
+def test_a_student_goes_from_first_lecture_to_certificate():
+    from core import student_services as ss
+    doc = _course("SVC-1", credits=3)
+    doc["assignments"] = [{"assignment_id": "T1", "title": "Test", "type": "quiz", "due_after_lecture": "M01L01",
+                           "questions": [{"prompt": "2+2?", "choices": ["A) 3", "B) 4"], "correct_answer": "B"}]}]
+    db.bulk_import_json(doc)
+    lid = "SVC-1-M01L01"
+    plan = ss.study_plan("SVC-1", 2, "2027-01-04")
+    assert [s["ref"] for s in plan["steps"]] == [lid, "SVC-1-T1"] and plan["finish"] > "2027-01-04"
+    assert len(ss.study_plan("SVC-1", 2, "2027-01-04")["steps"]) == 2 and len([e for e in ss.upcoming(3650) if e["course_id"] == "SVC-1"]) == 2
+    assert ss.record_study(lid, 30)["minutes"] == 30
+    r = ss.finish_course("SVC-1")
+    assert not r["complete"] and len(r["missing"]) == 2, r
+    db.set_progress(lid, "completed", watch_time_s=600)
+    from core.grading import grade_submission
+    grade_submission("SVC-1-T1", "A")
+    ss.record_skills("SVC-1", "SVC-1-T1", {"apply": 0})
+    assert ss.cards_from_mistakes("SVC-1", [{"q": "2+2?", "a": "4", "why": "two pairs"}])["made"] == 1
+    assert ss.cards_from_mistakes("SVC-1", [{"q": "2+2?", "a": "4"}])["due_again"] == 1
+    assert not ss.finish_course("SVC-1")["complete"]
+    grade_submission("SVC-1-T1", "B")
+    assert db.get_competency_profile("SVC-1")["application"] == {"avg_score": 0.0, "avg_max": 100.0, "assessments": 1, "pct": 0.0}
+    skills = ss.record_skills("SVC-1", "SVC-1-T1", {"apply": 100, "nonsense": 5})  # the new attempt replaces the failed one
+    assert skills == {"ok": True, "recorded": 1, "profile": {"application": 100.0}}
+    r = ss.finish_course("SVC-1")
+    assert r["complete"] and r["new"] and r["credits"] == 3 and ss.finish_course("SVC-1")["new"] is False
+    p = ss.degree_progress()
+    assert p["credits"] >= 3 and p["degrees"][0]["degree"] == "Certificate" and any(m["what"] == "study hours" for m in p["degrees"][0]["missing"])
+    card = ss.due_cards("SVC-1")["cards"][0]
+    assert card["back"].startswith("4") and ss.review_card(card["id"], "easy")["repetitions"] == 1 and ss.due_cards("SVC-1")["due"] == 0
+
+
+def test_flashcards_say_what_a_term_means():
+    from core.university import generate_flashcards_from_lecture, get_all_flashcards
+    doc = _course("SVC-2")
+    doc["modules"][0]["lectures"][0].update(core_terms=["list", "slice", "ghost"], glossary=[{"term": "slice", "meaning": "A part of a list."}],
+                                            video_recipe={"scene_blocks": [{"block_id": "A", "narration_prompt": "Today we begin. A list is an ordered collection of items."}]})
+    db.bulk_import_json(doc)
+    assert len(generate_flashcards_from_lecture("SVC-2-M01L01")) == 2 and not generate_flashcards_from_lecture("SVC-2-M01L01")
+    assert {c["back"] for c in get_all_flashcards("SVC-2")} == {"A list is an ordered collection of items.", "A part of a list."}
+
+
+def test_placement_says_where_to_start():
+    from core import student_services as ss
+    t = ss.placement_start("python", [{"q": "a?", "choices": ["x", "y"], "answer": "x"}, {"q": "b?", "choices": ["x", "y"], "answer": "y"}])
+    assert "answer" not in t["questions"][0]
+    assert ss.placement_finish(t["test_id"], {"1": "A", "2": "B"})["recommended_level"] == "advanced"
+
+
+def test_captions_follow_the_voice_and_break_where_people_pause():
+    from media.captions import cues, estimate, save_timing, to_srt, to_vtt, word_times
+    text = "A list keeps its items in order, so names[0] is first. It can change after it is made, because you can add items."
+    audio = Path(tempfile.mkdtemp()) / "a.mp3"
+    heard, t = [], 0.1
+    for w in text.replace(",", "").replace(".", "").replace("names[0]", "names 0").split():
+        heard.append((w, t, t + 0.25))
+        t += 0.3
+    save_timing(audio, heard)
+    words = word_times(text, audio, t)
+    assert [w.text for w in words] == text.split() and all(a.start <= b.start for a, b in zip(words, words[1:]))
+    assert abs(words[3].start - heard[3][1]) < 0.01  # the engine's own time, not a guess
+    cs = cues(words, t)
+    assert all(len(line) <= 42 for c in cs for line in c.lines) and all(a.end <= b.start + 1e-6 for a, b in zip(cs, cs[1:]))
+    assert " ".join(" ".join(c.lines) for c in cs) == text and not any(c.lines[-1].split()[-1] in ("the", "a", "so", "because", "is") for c in cs)
+    assert to_vtt(cs).startswith("WEBVTT") and " --> " in to_srt(cs)
+    assert len(cues(estimate(["Hi."], 0, 1))) == 1 and cues([]) == []
+
+
+def test_every_slide_layout_draws_and_narration_is_said_as_written():
+    from media.captions import cues, estimate
+    from media.video.scene_builder import narration_of, scenes_from_text
+    from media.video.slides import Slide, build_frames, on_screen
+    assert narration_of({"narration_prompt": "Use **names[0]** and `my_list_name`, as shown [2]. See [docs](http://x)."}) == "Use names[0] and my_list_name, as shown. See docs."
+    lec = {"title": "A very long lecture title that has to wrap onto a second line to fit", "core_terms": ["list", "index"], "learning_objectives": ["use a list"]}
+    long = "supercalifragilistic" * 6
+    for spec in ({"layout": "title", "heading": "T"}, {"layout": "points", "heading": long, "points": [long, "b"]}, {"layout": "steps", "heading": "S", "points": ["one"] * 6},
+                 {"layout": "code", "heading": "C", "code": "x = 1\n" * 30, "output": "1"}, {"layout": "recap", "heading": "R", "points": ["a"]},
+                 {"layout": "compare", "heading": "X", "left": {"title": "L", "points": ["a"]}, "right": {"title": "R", "points": ["b"]}},
+                 {"layout": "flow", "heading": "F", "nodes": ["a", "b", long, "d", "e"], "links": ["x"]}, {"layout": "nonsense"}, {}):
+        said = "A list keeps items. An index is a position in it."
+        s = Slide(on_screen(lec, {"on_screen": spec}, said, 1, 3), lec, 640, 360, 1, 3)
+        w = estimate(said.split(), 0, 4)
+        f = build_frames(s, w, cues(w, 4), 4)
+        assert f(0.0).shape == (360, 640, 3) and f(3.9).shape == (360, 640, 3)
+    assert len(scenes_from_text({"title": "T", "generated_sections": [{"title": "One", "content": "word " * 40}]})) == 1
+    assert scenes_from_text({"title": "Only a title"})[0]["narration_prompt"].startswith("Only a title")

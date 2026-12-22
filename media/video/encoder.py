@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -62,7 +63,8 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
                    fps: int | None = None, width: int | None = None, height: int | None = None,
                    suffix: str = "", output_mode: str = "full") -> list[Path]:
     """Render a lecture to one (or more) MP4 files."""
-    from media.video.scene_builder import assemble_clips, build_scene_clip, load_vfx_config
+    from media.captions import write_files
+    from media.video.scene_builder import assemble, build_scene, load_vfx_config, scenes_from_text
 
     lecture_data = _with_ids(lecture_data)
     output_dir = Path(output_dir)
@@ -75,15 +77,8 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
     tts_settings = get_tts_settings()
     scenes = lecture_data.get("video_recipe", {}).get("scene_blocks", [])
 
-    if not scenes:
-        scenes = [{
-            "block_id": "A",
-            "duration_s": lecture_data.get("duration_min", 5) * 60,
-            "narration_prompt": f"This lecture covers {lecture_data.get('title', 'the topic')}. "
-                                f"We will explore: {', '.join(lecture_data.get('learning_objectives', [])[:3])}.",
-            "visual_prompt": f"Educational explainer for {lecture_data.get('title', 'lecture')}.",
-            "ambiance": {"music": "ambient", "sfx": "gentle", "color_palette": "cyan and dark"},
-        }]
+    if not scenes:  # no video script: the lecture's own text becomes the scenes
+        scenes = scenes_from_text(lecture_data)
 
     # ── Try to get AI-generated background for scenes with visual_prompt ─────
     bg_images: dict[str, "Image.Image | None"] = {}
@@ -114,7 +109,8 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
             for i, scene in enumerate(scenes):
                 visual = scene.get("visual_prompt", "")
                 bid = scene.get("block_id", "?")
-                if visual and "title card" not in visual.lower():
+                layout = str((scene.get("on_screen") or {}).get("layout") or "")
+                if visual and "title card" not in visual.lower() and layout not in ("code", "compare", "flow"):
                     try:
                         img_path, prov_name = generate_image_with_fallback(
                             _ctx_prefix + visual, 960, 540,
@@ -139,71 +135,73 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
     else:
         log_render(lid, "img_gen_skip", reason="ai_backgrounds_disabled")
 
-    clips: list[tuple[dict, "VideoClip"]] = []
+    vfx = load_vfx_config()
+    actual_fps = int(fps or get_setting("video_fps", "24"))
     failed_scenes: list[str] = []
-    total_scenes = len(scenes)
-    for scene_idx, scene in enumerate(scenes):
-        bid = scene.get("block_id", "?")
-        clip = None
-        bg_img = bg_images.get(bid)
+
+    def _one(job: tuple[int, dict]):
+        i, scene = job
+        bid = str(scene.get("block_id", "?"))
         for attempt in range(2):
             try:
-                clip = build_scene_clip(lecture_data, scene, temp_dir, tts_settings,
-                                        output_mode=output_mode, bg_image=bg_img,
-                                        scene_index=scene_idx, total_scenes=total_scenes)
-                break
+                return build_scene(lecture_data, scene, temp_dir, tts_settings, output_mode=output_mode, bg_image=bg_images.get(bid),
+                                   scene_index=i, total_scenes=len(scenes), width=width, height=height, vfx=vfx)
             except Exception as e:
-                if attempt == 0:
-                    log_error(f"Scene {bid} attempt 1 failed: {e}, retrying",
-                              category="render", error_id="SCENE_RETRY")
-                else:
-                    log_error(f"Scene {bid} failed after retry: {e}",
-                              category="render", error_id="SCENE_FAIL")
-                    failed_scenes.append(bid)
-        if clip is not None:
-            clips.append((scene, clip))
+                log_error(f"Scene {bid} {'attempt 1 failed' if attempt == 0 else 'failed after retry'}: {e}",
+                          category="render", error_id="SCENE_RETRY" if attempt == 0 else "SCENE_FAIL")
+        failed_scenes.append(bid)
+        return None
 
-    outputs: list[Path] = []
-    ffmpeg_params = ["-preset", "fast", "-movflags", "+faststart"]
-    vfx = load_vfx_config()
-    actual_fps = fps or int(get_setting("video_fps", "15"))
+    # speech is made for several scenes at once: it is a wait for the voice service, not work for this computer
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        built = [b for b in pool.map(_one, enumerate(scenes)) if b is not None]
 
-    if not clips:
+    if not built:
         log_error(f"No valid clips for {lid} — nothing to render",
                   category="render", error_id="NO_CLIPS")
         # an empty result used to be reported as a success by every caller (or crash them on outs[0])
-        raise RuntimeError(f"no scene of lecture {lid} could be rendered ({len(failed_scenes)} failed); "
-                           "see logs/university.log (usually text-to-speech: check Media Setup)")
+        raise RuntimeError(f"no scene of lecture {lid} could be rendered ({len(failed_scenes)} failed); see logs/university.log")
 
+    outputs: list[Path] = []
+    # slides are flat colour with fine text: a quality target instead of a bitrate, and colours every player shows right
+    encode = {"codec": "libx264", "audio_codec": "aac", "audio_bitrate": "160k", "verbose": False, "logger": None, "threads": os.cpu_count() or 4,
+              "ffmpeg_params": ["-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]}
     if chunk_by_scene:
-        for scene, clip in clips:
-            out = get_scene_video_path(lecture_data, str(scene.get("block_id", "X")), output_dir, suffix=suffix)
+        for scene in built:
+            out = get_scene_video_path(lecture_data, scene.block_id, output_dir, suffix=suffix)
             out.parent.mkdir(parents=True, exist_ok=True)
-            clip.write_videofile(str(out), fps=actual_fps, codec="libx264", audio_codec="aac",
-                                 temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"),
-                                 ffmpeg_params=ffmpeg_params, verbose=False, logger=None)
+            clip = scene.clip(actual_fps)
+            clip.write_videofile(str(out), fps=actual_fps, temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"), **encode)
             clip.close()
+            if scene.cues:
+                write_files(out, scene.cues)
             outputs.append(out)
     else:
-        final = assemble_clips(clips, vfx)
+        final, all_cues, chapters = assemble(built, actual_fps, bool(vfx.get("transitions", True)))
         out = get_full_video_path(lecture_data, output_dir, suffix=suffix)
         out.parent.mkdir(parents=True, exist_ok=True)
-        final.write_videofile(str(out), fps=actual_fps, codec="libx264", audio_codec="aac",
-                              temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"),
-                              ffmpeg_params=ffmpeg_params, verbose=False, logger=None)
+        final.write_videofile(str(out), fps=actual_fps, temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"), **encode)
         final.close()
+        if all_cues:
+            write_files(out, all_cues, chapters)
+        try:  # the picture shown before the video plays
+            built[0].slide.stage(99).save(out.with_suffix(".jpg"), quality=88)
+        except OSError:
+            pass
         outputs.append(out)
-
-    for _, c in clips:
+    for scene in built:
         try:
-            c.close()
+            scene.audio.close()
         except Exception:
             pass
+    if failed_scenes:
+        log_error(f"{lid}: rendered without scene(s) {', '.join(failed_scenes)}", category="render", error_id="SCENES_MISSING")
 
     unlock_achievement("video_render")
     add_xp(100, f"Rendered lecture {lid}", "video")
     log_render(lid, "completed", duration_s=time.time() - _render_t0, scenes=len(scenes))
-    write_render_metadata(lecture_data, outputs, output_dir, chunk_by_scene=chunk_by_scene, suffix=suffix, output_mode=output_mode)
+    write_render_metadata(lecture_data, outputs, output_dir, chunk_by_scene=chunk_by_scene, suffix=suffix, output_mode=output_mode,
+                          voiced=all(b.voiced for b in built), scenes=len(built), missing_scenes=failed_scenes)
     return outputs
 
 

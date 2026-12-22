@@ -13,7 +13,7 @@ import re
 import time
 from pathlib import Path
 
-LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+from core.paths import LOGS as LOG_DIR  # noqa: E402
 LOG_FILE = LOG_DIR / "university.log"
 
 _SECRET_PATTERN = re.compile(

@@ -100,7 +100,8 @@ _open_key = f"lecture_opened_{lid}"
 st.session_state.setdefault(_open_key, time.time())
 
 if full_video.exists():
-    st.video(str(full_video))
+    from ui.video_options import show_video
+    show_video(full_video)
 else:
     st.info("No video for this lecture yet. You can study it from the text below; a video is optional "
             "(render one with the controls further down, or ask Seed to render it on a stronger computer).")
@@ -264,7 +265,7 @@ with r1:
                 outs = render_lecture(lec_data, EXPORT_DIR, chunk_by_scene=False)
                 play_sfx("collect")
                 st.success(f"Video ready: {outs[0].name}")
-                st.video(str(outs[0]))
+                show_video(outs[0])
             except Exception as e:
                 st.error(f"Render failed: {e}")
 
@@ -317,60 +318,11 @@ with r3:
             st.success(f"Rendered {ok_count}/{len(total_lecs)} lectures for {course['title']}.")
             st.code("\n".join(render_log), language="text")
 
-# ─── Visual Effects (inline) ─────────────────────────────────────────────────
-_current_vfx = {}
-try:
-    _current_vfx = json.loads(get_setting("vfx_config", "{}"))
-except Exception:
-    pass
+# ─── Video options ───────────────────────────────────────────────────────────
+from ui.video_options import render_video_options
 
-with st.expander("Visual Effects", expanded=False):
-    # ── AI Backgrounds ────────────────────────────────────────────────────
-    _ls_ai_bg = st.toggle(
-        "Enable AI-generated backgrounds",
-        value=_current_vfx.get("ai_backgrounds", True),
-        key="ls_vfx_ai_bg",
-        help="When enabled, the renderer generates scene backgrounds via image providers. "
-             "When disabled, scenes use a dark gradient background.",
-    )
-    if _ls_ai_bg:
-        _ls_prov_opts = ["Auto (priority order)"]
-        try:
-            from media.diffusion.free_tier_cycler import get_all_providers as _ls_gap
-            for _lp in _ls_gap():
-                _ls_prov_opts.append(_lp["name"])
-        except Exception:
-            pass
-        _ls_saved_prov = _current_vfx.get("preferred_image_provider", "Auto (priority order)")
-        if _ls_saved_prov not in _ls_prov_opts:
-            _ls_saved_prov = "Auto (priority order)"
-        _ls_pref_prov = st.selectbox(
-            "Image provider", _ls_prov_opts,
-            index=_ls_prov_opts.index(_ls_saved_prov),
-            key="ls_vfx_img_prov",
-            help="Choose a specific provider or auto-select by priority and quota.",
-        )
-    else:
-        _ls_pref_prov = "Auto (priority order)"
-
-    ve1, ve2 = st.columns(2)
-    with ve1:
-        _vfx_transitions = st.toggle("Scene transitions (crossfade)", value=_current_vfx.get("transitions", True), key="ls_vfx_trans")
-        _vfx_ken = st.toggle("Ken Burns pan/zoom", value=_current_vfx.get("ken_burns", True), key="ls_vfx_ken")
-        _vfx_color = st.toggle("Cinematic color grading", value=_current_vfx.get("color_grade", True), key="ls_vfx_color")
-    with ve2:
-        _vfx_text = st.toggle("Title/term overlays", value=_current_vfx.get("text_overlay", True), key="ls_vfx_text")
-        _vfx_particles = st.toggle("Ambient particles", value=_current_vfx.get("ambient_particles", True), key="ls_vfx_part")
-        _vfx_wm = st.toggle("Watermark", value=_current_vfx.get("watermark", False), key="ls_vfx_wm")
-    _new_vfx = {
-        "ai_backgrounds": _ls_ai_bg,
-        "preferred_image_provider": _ls_pref_prov,
-        "transitions": _vfx_transitions, "ken_burns": _vfx_ken,
-        "color_grade": _vfx_color, "text_overlay": _vfx_text,
-        "ambient_particles": _vfx_particles, "watermark": _vfx_wm,
-    }
-    if _new_vfx != _current_vfx:
-        save_setting("vfx_config", json.dumps(_new_vfx))
+with st.expander("Video options", expanded=False):
+    render_video_options("ls")
 
 section_divider("Assignments")
 help_button("assignment-submission")

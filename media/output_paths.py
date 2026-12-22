@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPORTS_ROOT = ROOT / "exports"
+from core.paths import EXPORTS as EXPORTS_ROOT  # noqa: E402
 VIDEO_CACHE_DIR = EXPORTS_ROOT / "_video_cache"
 
 
@@ -82,7 +82,7 @@ def resolve_full_video_path(lecture_data: dict, base_dir: Path | None = None, su
 
 
 def write_render_metadata(lecture_data: dict, outputs: list[Path], base_dir: Path | None = None,
-                          *, chunk_by_scene: bool, suffix: str = "", output_mode: str = "full") -> Path:
+                          *, chunk_by_scene: bool, suffix: str = "", output_mode: str = "full", **more) -> Path:
     metadata_path = get_metadata_path(lecture_data, base_dir, suffix=suffix)
     metadata_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -95,6 +95,7 @@ def write_render_metadata(lecture_data: dict, outputs: list[Path], base_dir: Pat
         "output_mode": output_mode,
         "rendered_at": time.time(),
         "outputs": [str(path) for path in outputs],
+        **more,
     }
     metadata_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return metadata_path

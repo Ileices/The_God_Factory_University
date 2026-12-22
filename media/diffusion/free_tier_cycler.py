@@ -20,7 +20,8 @@ from media.diffusion.provider_base import ImageProvider
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
 _PROVIDERS_JSON = _ROOT / "data" / "media_providers.json"
-_DB_PATH = _ROOT / "data" / "free_tier_usage.db"
+from core.paths import DATA as _DATA  # noqa: E402
+_DB_PATH = _DATA / "free_tier_usage.db"
 
 
 def _ensure_db() -> sqlite3.Connection:

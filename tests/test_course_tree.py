@@ -288,7 +288,7 @@ class TestQualifications:
         db.set_progress("junior_cs301_l1", "completed", watch_time_s=1200)
 
         roadmap = db.get_qualification_roadmap("mit_6006")
-        assert "junior_cs301" in roadmap["remaining"]
+        assert roadmap["completed"] == [] and roadmap["remaining"] == ["an algorithms course"]
 
     def test_qualification_can_progress_with_verified_course_evidence(self):
         db.upsert_course("junior_cs301", "Algorithms", "desc", 3, {})

@@ -16,9 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.database import (  # noqa: E402
-    DEGREE_TRACKS, bulk_import_json, compute_gpa, get_academic_progress_summary, get_all_courses, get_assignments,
+    bulk_import_json, compute_gpa, get_academic_progress_summary, get_all_courses, get_assignments,
     get_course_completion_audit, get_lectures, get_modules, get_progress, get_setting,
 )
+from core.student_services import degree_progress, due_cards, review_card, study_plan, upcoming  # noqa: E402
+from core.university import generate_flashcards_from_lecture  # noqa: E402
 from ui.theme import gf_header, inject_theme, section_divider, stat_card  # noqa: E402
 
 inject_theme()
@@ -123,17 +125,44 @@ else:
 
 # ─── Degrees ──────────────────────────────────────────────────────────────────
 section_divider("Progress toward a degree")
-earned = {
-    "min_credits": summary.get("official_credits", 0), "min_gpa": gpa, "min_hours": summary.get("hours_logged", 0),
-    "min_courses": summary.get("completed_courses", 0), "min_passed_assignments": summary.get("passed_assignments", 0),
-    "min_verified_assessments": summary.get("verified_assessments", 0),
-}
-names = {"min_credits": "credits", "min_gpa": "GPA", "min_hours": "study hours", "min_courses": "completed courses",
-         "min_passed_assignments": "passed assignments", "min_verified_assessments": "verified exams/projects"}
-for degree, req in DEGREE_TRACKS.items():
-    need = [f"{names[k]} {earned[k]:g}/{v:g}" for k, v in req.items() if k in names and earned[k] < v]
-    st.markdown(f"**{degree}**: " + ("✅ requirements met" if not need else "still needs " + ", ".join(need)))
-st.caption("Study hours come from the time you spend on lectures (counted when you mark one completed).")
+for d in degree_progress()["degrees"]:
+    st.markdown(f"**{d['degree']}**: " + ("✅ requirements met" if d["earned"] else "still needs " + ", ".join(
+        f"{m['what']} ({m['have']:g} of {m['need']:g})" for m in d["missing"])))
+st.caption("Study hours come from the time you spend on lectures (counted when you mark one completed, or study with the Professor).")
+
+# ─── Plan and flashcards ──────────────────────────────────────────────────────
+section_divider("Your study plan")
+soon = upcoming(14)
+for e in soon:
+    st.markdown(f"{'🔴 late' if e['late'] else '📅 ' + e['by']} · {e['do']} · {course_titles.get(e['course_id'], '')}")
+if courses:
+    p1, p2, p3 = st.columns([3, 1, 1])
+    pick = p1.selectbox("Plan a course", [c["id"] for c in courses], format_func=lambda i: course_titles[i])
+    hours = p2.number_input("Hours a week", 1, 60, 5)
+    if p3.button("Make the plan", use_container_width=True):
+        plan = study_plan(pick, hours)
+        st.session_state["plan_msg"] = (f"{len(plan['steps'])} steps, {plan['total_hours']} hours in all, finished by {plan['finish']}."
+                                        if plan.get("steps") else "Nothing is left to do in that course.")
+        st.rerun()
+if st.session_state.get("plan_msg"):
+    st.success(st.session_state.pop("plan_msg"))
+
+section_divider("Flashcards")
+deck = due_cards("", 1)
+st.caption(f"{deck['due']} due now, {deck['total']} in all. Cards come from your lectures' key terms and from test questions you missed.")
+if courses and st.button("Make cards from all my lectures"):
+    st.session_state["card_msg"] = f"{sum(len(generate_flashcards_from_lecture(l['id'])) for c in courses for m in get_modules(c['id']) for l in get_lectures(m['id']))} new cards."
+    st.rerun()
+if st.session_state.get("card_msg"):
+    st.success(st.session_state.pop("card_msg"))
+for card in deck["cards"]:
+    st.markdown(f"#### {card['front']}")
+    if st.toggle("Show the answer", key=f"show_{card['id']}"):
+        st.markdown(card["back"])
+        for col, (word, label) in zip(st.columns(4), (("no", "Forgot"), ("hard", "Hard"), ("good", "Good"), ("easy", "Easy"))):
+            if col.button(label, key=f"r_{card['id']}_{word}", use_container_width=True):
+                review_card(card["id"], word)
+                st.rerun()
 
 # ─── The Professor's model ────────────────────────────────────────────────────
 section_divider("The Professor's AI model")

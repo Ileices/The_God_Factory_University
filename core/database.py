@@ -143,7 +143,7 @@ from core.course_tree import (
 from core.db_shims import make_shims
 from core.sqlite_compat import connect_database
 
-DB_PATH = Path(__file__).resolve().parent.parent / "university.db"
+from core.paths import DB_PATH  # noqa: E402  (GFU_HOME moves it; tests replace it)
 
 
 def _conn() -> sqlite3.Connection:
@@ -307,9 +307,13 @@ def init_db() -> None:
         INSERT OR IGNORE INTO settings VALUES ('llm_model', 'llama3');
         INSERT OR IGNORE INTO settings VALUES ('llm_api_key', '');
         INSERT OR IGNORE INTO settings VALUES ('llm_base_url', '');
-        INSERT OR IGNORE INTO settings VALUES ('video_fps', '15');
-        INSERT OR IGNORE INTO settings VALUES ('video_width', '960');
-        INSERT OR IGNORE INTO settings VALUES ('video_height', '540');
+        INSERT OR IGNORE INTO settings VALUES ('video_fps', '24');
+        INSERT OR IGNORE INTO settings VALUES ('video_width', '1280');
+        INSERT OR IGNORE INTO settings VALUES ('video_height', '720');
+        UPDATE settings SET value='1280' WHERE key='video_width' AND value='960' AND NOT EXISTS (SELECT 1 FROM settings WHERE key='video_v2');
+        UPDATE settings SET value='720' WHERE key='video_height' AND value='540' AND NOT EXISTS (SELECT 1 FROM settings WHERE key='video_v2');
+        UPDATE settings SET value='24' WHERE key='video_fps' AND value='15' AND NOT EXISTS (SELECT 1 FROM settings WHERE key='video_v2');
+        INSERT OR IGNORE INTO settings VALUES ('video_v2', '1');
         INSERT OR IGNORE INTO settings VALUES ('render_provider', 'local');
         INSERT OR IGNORE INTO settings VALUES ('runway_api_key', '');
         INSERT OR IGNORE INTO settings VALUES ('pika_api_key', '');

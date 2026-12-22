@@ -66,8 +66,8 @@ section_divider("Scene Blocks")
 help_button("reordering-scenes")
 st.markdown(
     "<span style='color:#a0a0c0;font-family:monospace;font-size:0.82rem;'>"
-    "Reorder scenes with the arrow buttons. Override duration (0 = use TTS-detected length). "
-    "Click Render to apply changes.</span>",
+    "Change what is said and the heading on screen, reorder scenes with the arrows, and save. "
+    "A scene lasts as long as its narration; set a minimum length only to hold a slide longer (0 = automatic).</span>",
     unsafe_allow_html=True,
 )
 
@@ -85,16 +85,21 @@ for i, scene in enumerate(editable):
         with c0:
             st.markdown(f"<span style='color:#00d4ff;font-family:monospace;font-weight:bold;font-size:1.1rem;'>{i+1}</span>", unsafe_allow_html=True)
         with c1:
-            st.markdown(f"<span style='font-family:monospace;color:#e8e8ff;'>{scene.get('block_id','')}: {scene.get('ambiance_prompt','')[:80]}</span>", unsafe_allow_html=True)
-            narration_preview = scene.get("narration_script", "")[:120]
-            st.markdown(f"<span style='font-family:monospace;color:#808099;font-size:0.8rem;'>{narration_preview}...</span>", unsafe_allow_html=True)
+            _bid = scene.get("block_id", i)
+            _screen = scene.get("on_screen") if isinstance(scene.get("on_screen"), dict) else {}
+            _head = st.text_input(f"Heading, scene {_bid}", _screen.get("heading", ""), key=f"head_{state_key}_{_bid}",
+                                  placeholder="made from the narration when empty", label_visibility="collapsed")
+            if _head != _screen.get("heading", ""):
+                editable[i]["on_screen"] = {"layout": "points", **_screen, "heading": _head}
+            editable[i]["narration_prompt"] = st.text_area(f"Narration, scene {_bid}", scene.get("narration_prompt", ""), height=90,
+                                                            key=f"say_{state_key}_{_bid}", label_visibility="collapsed")
         with c2:
             new_dur = st.number_input(
-                f"Duration override (s) #{i+1}",
+                f"Minimum length in seconds, scene {_bid}",
                 min_value=0,
                 max_value=600,
-                value=int(scene.get("duration_override_s", scene.get("duration_s", 0))),
-                key=f"dur_{state_key}_{i}",
+                value=int(scene.get("duration_override_s") or 0),
+                key=f"dur_{state_key}_{_bid}",
                 label_visibility="collapsed",
             )
             editable[i]["duration_override_s"] = new_dur
@@ -111,6 +116,13 @@ for i, scene in enumerate(editable):
                     st.session_state[state_key] = editable
                     st.rerun()
 
+if st.button("Save these scenes to the lecture", use_container_width=True, type="primary"):
+    from core.database import update_lecture_data
+    _saved = json.loads(lec_row.get("data") or "{}")
+    _saved.setdefault("video_recipe", {})["scene_blocks"] = editable
+    update_lecture_data(lec_row["id"], _saved)
+    st.success("Saved. Every later render of this lecture uses these scenes.")
+
 section_divider("Render with Edits")
 help_button("exporting-timeline")
 rd1, rd2 = st.columns(2)
@@ -126,7 +138,8 @@ with rd1:
                 outs = render_lecture(modified_lec, EXPORT_DIR, chunk_by_scene=False, suffix="_edited")
                 play_sfx("success")
                 st.success(f"Rendered: {outs[0].name}")
-                st.video(str(resolve_full_video_path(modified_lec, EXPORT_DIR, suffix="_edited")))
+                from ui.video_options import show_video
+                show_video(outs[0])
             except Exception as e:
                 st.error(f"Render failed: {e}")
 

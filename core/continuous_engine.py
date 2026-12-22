@@ -28,13 +28,20 @@ from core.content_log import log_generated_content, get_covered_topics, get_leve
 from core.logger import log_error
 from core.sqlite_compat import connect_database
 
-DB_PATH = Path(__file__).resolve().parent.parent / "university.db"
+
+
+def _db_path() -> Path:
+    """The University's database, wherever it is now (a fixed path here wrote to the real one from every test)."""
+    import core.database as db
+    return Path(db.DB_PATH)
+
+
 
 # ── Enrichment version tracking ──────────────────────────────────────────────
 
 def _ensure_version_table() -> None:
     """Create the enrichment_versions table if it doesn't exist."""
-    con = connect_database(DB_PATH, check_same_thread=False)
+    con = connect_database(_db_path(), check_same_thread=False)
     try:
         con.execute("""
             CREATE TABLE IF NOT EXISTS enrichment_versions (
@@ -59,7 +66,7 @@ def _ensure_version_table() -> None:
 
 def _next_version(course_id: str, lecture_id: str) -> int:
     """Get the next version number for a lecture."""
-    con = connect_database(DB_PATH, check_same_thread=False)
+    con = connect_database(_db_path(), check_same_thread=False)
     try:
         row = con.execute(
             "SELECT MAX(version_num) FROM enrichment_versions WHERE course_id=? AND lecture_id=?",
@@ -75,7 +82,7 @@ def save_version(course_id: str, lecture_id: str,
     """Save a new enrichment version. Returns the version number."""
     ver = _next_version(course_id, lecture_id)
     parent = ver - 1 if ver > 1 else None
-    con = connect_database(DB_PATH, check_same_thread=False)
+    con = connect_database(_db_path(), check_same_thread=False)
     try:
         con.execute(
             "INSERT INTO enrichment_versions "
@@ -91,7 +98,7 @@ def save_version(course_id: str, lecture_id: str,
 
 def get_versions(course_id: str, lecture_id: str) -> list[dict]:
     """Get all enrichment versions for a lecture, newest first."""
-    con = connect_database(DB_PATH, check_same_thread=False)
+    con = connect_database(_db_path(), check_same_thread=False)
     con.row_factory = __import__("sqlite3").Row
     try:
         rows = con.execute(
@@ -99,6 +106,8 @@ def get_versions(course_id: str, lecture_id: str) -> list[dict]:
             (course_id, lecture_id),
         ).fetchall()
         return [dict(r) for r in rows]
+    except __import__("sqlite3").OperationalError:  # nothing was ever enriched, so the table was never made
+        return []
     finally:
         con.close()
 

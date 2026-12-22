@@ -21,3 +21,4 @@ requests==2.32.3
 # ── System utilities ───────────────────────────────────────────────────────
 psutil==5.9.8
 jsonschema==4.22.0
+pyarrow>=14,<20  # newer ones need NumPy 2, and every page with a table (Grades) then crashed

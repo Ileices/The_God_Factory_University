@@ -53,8 +53,12 @@ else:
             st.markdown(f"**Required Credits:** {prog['total_credits']}")
 
             # Progress bar
-            progress = min(creds / prog["total_credits"], 1.0) if prog["total_credits"] > 0 else 0
-            st.progress(progress, text=f"{creds}/{prog['total_credits']} verified credits ({progress*100:.0f}%)")
+            pp = db_programs.program_progress(prog["id"], tx)
+            progress = min(pp["have"] / pp["need"], 1.0) if pp["need"] else 0
+            st.progress(progress, text=f"{pp['have']:g}/{pp['need']} credits that count for this program ({progress*100:.0f}%)")
+            for area in pp["areas"]:
+                st.markdown(f"- {'✅' if area['have'] >= area['need'] else '⬜'} **{area['area']}**: {area['have']:g} of {area['need']} credits"
+                            + (f" ({', '.join(area['courses'][:4])})" if area["courses"] else ""))
 
             if prog["id"] in enrolled_ids:
                 st.success("[OK] Enrolled")

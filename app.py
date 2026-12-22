@@ -262,7 +262,7 @@ with st.expander("System self-check (click to expand)"):
 
     # DB
     checks_total += 1
-    if _probe("Database", lambda: f"{Path('university.db').stat().st_size / 1024:.0f} KB"):
+    if _probe("Database", lambda: f"{__import__('core.paths', fromlist=['x']).DB_PATH.stat().st_size / 1024:.0f} KB"):
         checks_ok += 1
 
     # FFmpeg

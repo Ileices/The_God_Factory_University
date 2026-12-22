@@ -7,6 +7,7 @@ import time
 from core.course_tree_competency import check_mastery
 from core.course_tree_constants import BLOOMS_LEVELS
 from core.course_tree_queries import course_credit_hours
+from core.equivalence import courses_for, label
 
 
 def get_all_benchmarks(tx_func) -> list[dict]:
@@ -95,8 +96,11 @@ def check_qualifications(tx_func, compute_gpa_func, credits_func) -> list[dict]:
         mastery_sum = 0.0
         verified_assessment_count = 0
         evidence_rows = []
-        for course_id in required:
-            evidence = _course_evidence_summary(course_id, tx_func)
+        for need in required:
+            # the best of the student's own courses that teach what is required (the ids alone matched no course)
+            course_id, evidence = max(((c, _course_evidence_summary(c, tx_func)) for c in courses_for(need, tx_func)),
+                                      key=lambda x: (x[1]["verified_complete"], x[1]["lecture_pct"] + x[1]["mastery_pct"]))
+            evidence = {**evidence, "requirement": label(need)}
             evidence_rows.append(evidence)
             if evidence["verified_complete"]:
                 verified_count += 1
@@ -182,12 +186,12 @@ def get_qualification_roadmap(benchmark_id: str, tx_func) -> dict:
     completed = []
     remaining = []
 
-    for course_id in required:
-        evidence = _course_evidence_summary(course_id, tx_func)
-        if evidence["verified_complete"]:
-            completed.append(course_id)
-        else:
-            remaining.append(course_id)
+    hours = 0.0
+    for need in required:
+        found = courses_for(need, tx_func)
+        done = next((c for c in found if _course_evidence_summary(c, tx_func)["verified_complete"]), None)
+        hours += max(course_credit_hours(c, tx_func) for c in found)
+        (completed if done else remaining).append(done or label(need))
 
     return {
         "benchmark": benchmark["name"],
@@ -195,7 +199,7 @@ def get_qualification_roadmap(benchmark_id: str, tx_func) -> dict:
         "completed": completed,
         "remaining": remaining,
         "hours_needed": benchmark.get("min_hours", 0),
-        "hours_logged": sum(course_credit_hours(course_id, tx_func) for course_id in required),
+        "hours_logged": round(hours, 1),
         "min_gpa": benchmark.get("min_gpa", 0),
         "verified_completed": len(completed),
     }

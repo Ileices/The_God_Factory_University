@@ -15,12 +15,19 @@ from pathlib import Path
 
 from core.sqlite_compat import connect_database
 
-DB_PATH = Path(__file__).resolve().parent.parent / "university.db"
+
+
+def _db_path() -> Path:
+    """The University's database, wherever it is now (a fixed path here wrote to the real one from every test)."""
+    import core.database as db
+    return Path(db.DB_PATH)
+
+
 SCRIBE_MIN_WORDS = 10_000  # ≈ 60–90-minute lecture at ~130 wpm × 80% coverage
 
 
 def _conn() -> sqlite3.Connection:
-    con = connect_database(DB_PATH, check_same_thread=False)
+    con = connect_database(_db_path(), check_same_thread=False)
     con.execute("PRAGMA journal_mode=WAL")
     con.row_factory = sqlite3.Row
     return con

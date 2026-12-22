@@ -95,6 +95,18 @@ def get_enrollments(tx_func) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def program_progress(program_id: str, tx_func) -> dict:
+    """Credits earned in each area of a program; an active enrollment is completed when every area is."""
+    from core.db_grades import get_academic_progress_summary
+    from core.equivalence import program_progress as progress
+    r = progress(program_id, tx_func, get_academic_progress_summary(tx_func)["course_audits"])
+    if r["complete"]:
+        for e in get_enrollments(tx_func):
+            if e["program_id"] == program_id and e["status"] == "active":
+                complete_enrollment(e["id"], tx_func)
+    return r
+
+
 def get_program_requirements(program_id: str, tx_func) -> list[dict]:
     with tx_func() as con:
         rows = con.execute(

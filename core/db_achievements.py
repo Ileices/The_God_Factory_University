@@ -25,6 +25,9 @@ _ACHIEVEMENT_DEFS = [
     ("professor_query", "The Asking",       "Query the Professor AI 10 times",      "llm",      100),
     ("video_render",    "Projector",        "Render your first lecture video",      "media",    150),
     ("batch_render",    "Dreamweaver",      "Batch render 5 or more lectures",      "media",    300),
+    ("first_curriculum", "Architect",       "Have the Professor write a course",    "llm",      150),
+    ("first_certificate", "Graduate",       "Earn the certificate of a course",     "academic", 300),
+    ("scribe_complete", "Scribe",           "Complete the scribe work of a course", "academic", 200),
 ]
 
 

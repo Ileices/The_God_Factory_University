@@ -27,7 +27,8 @@ from datetime import date
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
-_DB_PATH = _ROOT / "data" / "tts_usage.db"
+from core.paths import DATA as _DATA  # noqa: E402
+_DB_PATH = _DATA / "tts_usage.db"
 _log = logging.getLogger(__name__)
 
 
@@ -309,25 +310,8 @@ class EdgeTTSProvider(TTSProvider):
     def synthesize(self, text: str, out_path: Path, voice: str = "",
                    rate: str = "+0%", pitch: str = "+0Hz") -> bool:
         try:
-            import asyncio
-            import edge_tts
-            voice_id = voice or "en-US-AriaNeural"
-
-            async def _run():
-                comm = edge_tts.Communicate(text, voice_id, rate=rate, pitch=pitch)
-                await comm.save(str(out_path))
-
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    import concurrent.futures
-                    with concurrent.futures.ThreadPoolExecutor() as pool:
-                        pool.submit(asyncio.run, _run()).result()
-                else:
-                    loop.run_until_complete(_run())
-            except RuntimeError:
-                asyncio.run(_run())
-
+            from media.audio_engine import _synth_edge_tts
+            _synth_edge_tts(text, out_path, voice or "en-US-AriaNeural", rate, pitch)
             return out_path.exists() and out_path.stat().st_size > 1000
         except Exception:
             pass
