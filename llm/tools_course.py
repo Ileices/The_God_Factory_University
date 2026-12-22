@@ -287,5 +287,27 @@ def generate_quiz_for_lecture(lecture_id: str, num_questions: int = 5) -> dict:
     prof = Professor()
     response = prof.generate_quiz(data, num_questions)
     if response.parsed_json:
-        return {"status": "generated", "quiz": response.parsed_json}
+        quiz = response.parsed_json
+        saved = save_quiz_as_assignment(lecture, quiz)
+        return {"status": "generated", "quiz": quiz, "assignment_id": saved}
     return {"status": "generated", "raw": response.raw_text[:500]}
+
+
+def save_quiz_as_assignment(lecture: dict, quiz: dict) -> str:
+    """A generated quiz becomes a real, gradable assignment of its lecture (before, it was only shown and then lost)."""
+    import time as _time
+    from core.database import save_assignment
+
+    questions = []
+    for q in (quiz.get("questions") or []) if isinstance(quiz, dict) else []:
+        if not isinstance(q, dict):
+            continue
+        questions.append({"prompt": q.get("question") or q.get("prompt", ""), "choices": q.get("choices", []),
+                          "correct_answer": str(q.get("answer") or q.get("correct_answer") or "").strip()[:1].upper()
+                          if q.get("choices") else str(q.get("answer") or q.get("correct_answer") or ""),
+                          "explanation": q.get("explanation", "")})
+    aid = f"{lecture['id']}-QUIZ-{int(_time.time())}"
+    save_assignment({"id": aid, "lecture_id": lecture["id"], "course_id": lecture.get("course_id"),
+                     "title": quiz.get("title") or f"Quiz: {lecture.get('title', '')}", "type": "quiz", "max_score": 100,
+                     "data": {"questions": questions, "answer_format": "one answer per line (a letter for choice questions)"}})
+    return aid

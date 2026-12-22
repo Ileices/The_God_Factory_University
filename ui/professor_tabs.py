@@ -390,6 +390,19 @@ def render_curriculum_tab(*, get_professor, get_all_courses, get_modules,
 
 def render_grade_tab(*, get_professor, add_xp, log_activity,
                      provider: str, model: str) -> None:
+    section_divider("Grade Submitted Assignments")
+    st.caption("Grades every assignment that was handed in and is waiting for review, and records the grades toward credits.")
+    if st.button("Grade all pending submissions", use_container_width=True):
+        from core.grading import grade_pending
+        with st.spinner("Grading..."):
+            graded = grade_pending(professor=get_professor())
+        if not graded:
+            st.info("Nothing is waiting for a grade.")
+        for g in graded:
+            if g.get("ok"):
+                st.success(f"{g['id']}: {g['score']} / 100")
+            else:
+                st.warning(f"{g['id']}: {g.get('error')}")
     section_divider("Grade an Essay or Code Submission")
     help_button("grade-work")
     rubric = st.text_input("Grading rubric (optional)", "Accuracy, Depth, Clarity, Examples, Originality")
@@ -638,6 +651,20 @@ def render_audit_tab(*, get_professor, audit_profile, provider: str, model: str,
 
     weakness_options = [item.get("weakness", "") for item in backlog if item.get("weakness")]
     selected_weaknesses = st.multiselect("Weaknesses to convert into extra-credit course", weakness_options)
+    draft = st.session_state.get("extra_credit_draft")
+    if draft:  # drafted on an earlier run of this page: offer the import now
+        st.json(draft)
+        if st.button("Import Extra-Credit Course", use_container_width=True):
+            imported, errors = bulk_import_json(json.dumps(draft))
+            if errors:
+                for err in errors:
+                    st.error(err)
+            else:
+                st.session_state.pop("extra_credit_draft", None)
+                play_sfx("unlock")
+                log_activity("remediation_course_created", metadata={"weakness_count": len(selected_weaknesses)})
+                st.success(f"Imported {imported} objects.")
+        return
     if not (selected_weaknesses and st.button("Draft Extra-Credit Course", use_container_width=True)):
         return
 
@@ -652,18 +679,9 @@ def render_audit_tab(*, get_professor, audit_profile, provider: str, model: str,
         if not result.parsed_json:
             st.error("Could not draft remediation course.")
             return
-        st.success("Extra-credit course drafted.")
-        st.json(result.parsed_json)
-        if st.button("Import Extra-Credit Course", use_container_width=True):
-            raw_json = json.dumps(result.parsed_json)
-            imported, errors = bulk_import_json(raw_json)
-            if errors:
-                for err in errors:
-                    st.error(err)
-            else:
-                play_sfx("unlock")
-                log_activity("remediation_course_created", metadata={"weakness_count": len(selected_weaknesses)})
-                st.success(f"Imported {imported} objects.")
+        st.session_state["extra_credit_draft"] = result.parsed_json
+        st.success("Extra-credit course drafted. Review it and import it below.")
+        st.rerun()
     except Exception as e:
         st.error(f"Remediation course generation failed: {e}")
 

@@ -47,6 +47,8 @@ class GenerationQueue:
     max_retries: int = 3
     retry_delay: float = 2.0
     batch_size: int = 1  # 1 = sequential, >1 = batch for large-context models
+    # What the model must know about the target (course, lecture title, objectives); without it a prompt names only an id
+    context_for: Callable[[GenerationTask], str] | None = None
     results: list[TaskResult] = field(default_factory=list)
     _resume_from: int = 0
 
@@ -146,7 +148,12 @@ class GenerationQueue:
                 f"etymology, usage_example, related_terms[])."
             ),
         }
-        return prompts.get(task.task_type, f"Generate content for {task.target_id}: {task.prompt_hint}")
+        prompt = prompts.get(task.task_type, f"Generate content for {task.target_id}: {task.prompt_hint}")
+        if self.context_for is not None:
+            ctx = self.context_for(task)
+            if ctx:
+                prompt = ctx + "\n\n" + prompt
+        return prompt
 
     @property
     def success_count(self) -> int:
@@ -166,6 +173,7 @@ class GenerationQueue:
         return {
             "total_tasks": len(self.plan.tasks),
             "completed": self.success_count,
+            "succeeded": self.success_count,  # the name the Professor page reads
             "failed": self.failure_count,
             "by_type": self.plan.by_type,
             "total_elapsed_s": sum(r.elapsed_s for r in self.results),

@@ -264,6 +264,45 @@ Output ONLY valid JSON."""
 
     # ── Plan-aware generation (Phase 3) ──────────────────────────────────────
 
+    @staticmethod
+    def _store_plan_outputs(course: dict, results, base_id) -> dict:
+        """Keep what the queue generated: quizzes, labs and assignments become gradable assignments; lecture
+        content is added to its lecture; every raw output is kept in llm_generated."""
+        from core.database import get_lecture, save_assignment, upsert_lecture
+
+        course_id = str(course.get("course_id") or course.get("id") or "")
+        stored = {"assignments": 0, "lecture_sections": 0, "raw": 0}
+        for r in results:
+            if not getattr(r, "success", False) or not getattr(r, "output", ""):
+                continue
+            task = r.task
+            save_llm_generated(r.output, f"plan_{task.task_type}")
+            stored["raw"] += 1
+            try:
+                data = json.loads(r.output)
+            except (ValueError, TypeError):
+                data = {"text": r.output}
+            lid = base_id(str(task.target_id))
+            if task.task_type in ("quiz", "coding_lab", "assignment"):
+                save_assignment({
+                    "id": str(task.target_id), "course_id": course_id,
+                    "lecture_id": lid if task.task_type != "assignment" else None,
+                    "title": data.get("title") if isinstance(data, dict) and data.get("title") else f"{task.task_type.replace('_', ' ').title()} {lid}",
+                    "description": data.get("description", "") if isinstance(data, dict) else "",
+                    "type": "quiz" if task.task_type == "quiz" else ("lab" if task.task_type == "coding_lab" else "assignment"),
+                    "max_score": 100, "data": data if isinstance(data, dict) else {"content": data},
+                })
+                stored["assignments"] += 1
+            elif task.task_type == "lecture":
+                row = get_lecture(lid)
+                if row:
+                    ldata = json.loads(row.get("data") or "{}")
+                    ldata.setdefault("generated_sections", []).append(data)
+                    upsert_lecture(lid, row["module_id"], row["course_id"], row["title"], row.get("duration_min") or 60,
+                                   row.get("order_index") or 0, ldata)
+                    stored["lecture_sections"] += 1
+        return stored
+
     def plan_and_generate_course(self, course: dict, progress_callback=None):
         """Generate full course content using adaptive token-budget planner.
 
@@ -295,16 +334,40 @@ Output ONLY valid JSON."""
         def llm_call(task_type: str, prompt: str) -> str:
             return simple_complete(cfg, prompt)
 
-        queue = GenerationQueue(plan=plan, llm_call=llm_call)
+        lectures = {}
+        for m in course.get("modules", []) or []:
+            for lec in m.get("lectures", []) or []:
+                lid = lec.get("lecture_id") or lec.get("id")
+                if lid:
+                    lectures[str(lid)] = lec
+
+        def base_id(target: str) -> str:
+            for suffix in ("-QUIZ", "-LAB"):
+                if target.endswith(suffix):
+                    return target[: -len(suffix)]
+            return target.split("-chunk")[0]
+
+        def context_for(task) -> str:
+            lec = lectures.get(base_id(str(task.target_id)), {})
+            parts = [f"COURSE: {course.get('title', '')}"]
+            if lec:
+                parts.append(f"LECTURE: {lec.get('title', '')}")
+                objectives = lec.get("learning_objectives") or lec.get("objectives") or []
+                if objectives:
+                    parts.append("OBJECTIVES: " + "; ".join(str(o) for o in objectives))
+            return "\n".join(parts)
+
+        queue = GenerationQueue(plan=plan, llm_call=llm_call, context_for=context_for)
 
         def queue_progress(p):
             if progress_callback:
                 progress_callback(f"[{p.completed}/{p.total}] {p.current_task}")
 
         results = queue.execute(progress_callback=queue_progress)
+        stored = self._store_plan_outputs(course, results, base_id)
 
         save_llm_generated(
-            json.dumps(queue.summary(), indent=2),
+            json.dumps({**queue.summary(), "stored": stored}, indent=2),
             "plan_generation",
         )
         add_xp(200, f"Plan-generated {course.get('title', '?')}", "plan_gen")

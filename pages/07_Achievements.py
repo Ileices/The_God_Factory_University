@@ -55,10 +55,12 @@ for i, (xp_req, name, colour) in enumerate(LEVELS):
     is_current = level == i
     marker = "[ CURRENT ]" if is_current else ("[ UNLOCKED ]" if unlocked else "[ LOCKED ]")
     text_colour = colour if unlocked else "#303050"
+    # built outside the f-string: quotes nested inside an f-string need Python 3.12+, and the University runs on 3.11
+    row_style = ("background:#0e1230;border-left:3px solid " + colour + ";padding:4px 8px;") if is_current else "padding:4px 8px;"
+    weight = "bold" if is_current else "normal"
     st.markdown(
-        f"<div style='font-family:monospace;margin:2px 0;"
-        f"{"background:#0e1230;border-left:3px solid " + colour + ";padding:4px 8px;" if is_current else "padding:4px 8px;"}'>"
-        f"<span style='color:{text_colour};font-weight:{"bold" if is_current else "normal"};'>"
+        f"<div style='font-family:monospace;margin:2px 0;{row_style}'>"
+        f"<span style='color:{text_colour};font-weight:{weight};'>"
         f"Lv {i:2d}  {name:<14}  {xp_req:>6} XP  {marker}</span></div>",
         unsafe_allow_html=True,
     )

@@ -301,7 +301,8 @@ def launch_server() -> tuple[bool, str]:
         environment.pop("VIRTUAL_ENV", None)
         environment["PYTHONUTF8"] = "1"
 
-        subprocess.Popen(
+        global _SERVER_PROC
+        _SERVER_PROC = subprocess.Popen(
             [str(runtime_python), str(_COMFYUI_MAIN),
              "--listen", COMFYUI_HOST,
              "--port", str(COMFYUI_PORT),
@@ -325,12 +326,33 @@ def launch_server() -> tuple[bool, str]:
         return False, f"Launch failed: {e}"
 
 
+_SERVER_PROC = None  # the ComfyUI server this app started, if any
+
+
 def stop_server() -> tuple[bool, str]:
-    """Stop ComfyUI by sending a request (best-effort)."""
+    """Stop the ComfyUI server: the one this app started, or the ComfyUI found listening on its port."""
     if not is_running():
         return True, "Server is not running."
-    # ComfyUI doesn't have a clean shutdown endpoint; we note it
-    return True, "ComfyUI will stop when the app closes. To force stop, close the terminal."
+    proc = _SERVER_PROC
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except Exception:
+            proc.kill()
+        return True, "ComfyUI stopped."
+    try:
+        import psutil
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.laddr and conn.laddr.port == COMFYUI_PORT and conn.status == psutil.CONN_LISTEN and conn.pid:
+                p = psutil.Process(conn.pid)
+                if any("comfyui" in part.lower() or part.endswith("main.py") for part in p.cmdline()):
+                    p.terminate()
+                    p.wait(timeout=15)
+                    return True, "ComfyUI stopped."
+    except Exception as e:
+        return False, f"Could not stop ComfyUI: {e}"
+    return False, "Something else is using the ComfyUI port; it was left running."
 
 
 def get_status() -> dict:

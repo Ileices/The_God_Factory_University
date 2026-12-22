@@ -54,3 +54,6 @@ spec.md
 zero_math.md
 chat*.md
 booty.py
+
+# local error logs (they can hold machine names, paths and addresses)
+errors/

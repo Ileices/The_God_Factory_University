@@ -447,8 +447,17 @@ else:
                     answer = st.text_area("Your answer / submission")
                     if st.form_submit_button("Submit"):
                         submit_assignment(asn["id"], None, answer)
+                        try:  # the Professor grades it now, so it counts toward official credits
+                            from core.grading import grade_submission
+                            with st.spinner("Professor AI is grading..."):
+                                g = grade_submission(asn["id"])
+                        except Exception as e:  # no model reachable: it stays submitted, to be graded later
+                            g = {"ok": False, "error": str(e)}
                         play_sfx("success")
-                        st.success("Submitted for review.")
+                        if g.get("ok"):
+                            st.success(f"Graded: {g['score']} / 100. {g['feedback'][:400]}")
+                        else:
+                            st.info(f"Submitted. Grading will happen when the Professor is available ({g.get('error', '')[:120]}).")
                         st.rerun()
 
 # ─── Scribe Submission ────────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-EXPORT_DIR = Path("exports")
+EXPORT_DIR = Path(__file__).resolve().parent.parent / "exports"  # not relative to whatever folder the app was started from
 
 # ---------------------------------------------------------------------------
 # Pipeline configuration
@@ -122,13 +122,18 @@ def _step_generate(config: PipelineConfig, status: PipelineStatus,
             return
 
     from core.database import bulk_import_json
-    ids = bulk_import_json(course_json)
-    if ids:
+    docs = course_json if isinstance(course_json, list) else [course_json]
+    for n, d in enumerate(docs):  # the later steps (enrich, jargon, render) need to know the course id
+        if isinstance(d, dict) and not (d.get("course_id") or d.get("id")):
+            d["id"] = f"course_{int(time.time())}_{n}"
+    imported, errors = bulk_import_json(course_json)
+    ids = [str(d.get("course_id") or d.get("id")) for d in docs if isinstance(d, dict) and (d.get("course_id") or d.get("id"))]
+    if imported and ids:
         status.created_course_ids.extend(ids)
         config.course_ids.extend(ids)
-        _log(status, f"[GENERATE] OK — imported {len(ids)} course(s): {ids}", cb)
+        _log(status, f"[GENERATE] OK — imported {imported} object(s): {ids}", cb)
     else:
-        _log(status, "[GENERATE] WARN: Import returned no IDs", cb)
+        _log(status, f"[GENERATE] WARN: import did not produce a course: {errors[:3]}", cb)
     _sleep(config)
 
 

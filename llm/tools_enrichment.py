@@ -20,8 +20,8 @@ def decompose_course(course_id: str) -> dict:
     from llm.professor import Professor
     prof = Professor()
     result = prof.decompose_course(course_id)
-    if hasattr(result, "text"):
-        return {"status": "ok", "result": result.text[:500]}
+    if hasattr(result, "raw_text"):
+        return {"status": "ok", "result": result.raw_text[:500]}
     return {"status": "ok", "result": str(result)[:500]}
 
 
@@ -41,8 +41,8 @@ def generate_jargon_course(course_id: str) -> dict:
     from llm.professor import Professor
     prof = Professor()
     result = prof.generate_jargon_course(course_id)
-    if hasattr(result, "text"):
-        return {"status": "ok", "result": result.text[:500]}
+    if hasattr(result, "raw_text"):
+        return {"status": "ok", "result": result.raw_text[:500]}
     return {"status": "ok", "result": str(result)[:500]}
 
 

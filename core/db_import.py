@@ -79,14 +79,20 @@ def _is_assignment_batch(obj: dict) -> bool:
     return "assignments" in obj and isinstance(obj.get("assignments"), list) and "modules" not in obj
 
 
-def bulk_import_json(raw: str, *, tx_func, upsert_course, upsert_module, upsert_lecture,
+def bulk_import_json(raw, *, tx_func, upsert_course, upsert_module, upsert_lecture,
                      unlock_achievement, add_xp, validate_only: bool = False,
                      save_assignment_fn=None) -> tuple[int, list[str]]:
+    """Import courses, modules, lectures or assignment batches. `raw` is JSON text (one document, a list, or one
+    object per line) or already-parsed data (a dict or a list of dicts). Returns (objects imported, errors)."""
     objects = []
-    raw = raw.strip()
+    if isinstance(raw, (dict, list)):  # several pages pass parsed JSON straight from the Professor
+        objects = raw if isinstance(raw, list) else [raw]
+        raw = ""
+    raw = (raw or "").strip()
     try:
-        parsed = json.loads(raw)
-        objects = parsed if isinstance(parsed, list) else [parsed]
+        if raw:
+            parsed = json.loads(raw)
+            objects = parsed if isinstance(parsed, list) else [parsed]
     except json.JSONDecodeError:
         for line in raw.splitlines():
             line = line.strip()
@@ -128,17 +134,17 @@ def bulk_import_json(raw: str, *, tx_func, upsert_course, upsert_module, upsert_
         if validate_only:
             imported += 1
             continue
+        # The upserts each run their own transaction, so a SAVEPOINT on another connection could not roll them back;
+        # the object was validated against the schema above, which is what keeps half-written imports rare.
         try:
-            with tx_func() as conn:
-                conn.execute("SAVEPOINT import_obj")
-                try:
-                    _import_one_object(obj, upsert_course=upsert_course,
-                                       upsert_module=upsert_module, upsert_lecture=upsert_lecture)
-                    conn.execute("RELEASE SAVEPOINT import_obj")
-                    imported += 1
-                except Exception as e:
-                    conn.execute("ROLLBACK TO SAVEPOINT import_obj")
-                    errors.append(f"Object {i + 1}: {e}")
+            course_id = _import_one_object(obj, upsert_course=upsert_course,
+                                           upsert_module=upsert_module, upsert_lecture=upsert_lecture)
+            imported += 1
+            if course_id and save_assignment_fn is not None:
+                embedded = _embedded_assignments(obj)
+                if embedded:  # assignments written inside a course become real, gradable University assignments
+                    _import_assignment_batch({"course_id": course_id, "assignments": embedded},
+                                             tx_func=tx_func, save_assignment_fn=save_assignment_fn)
         except Exception as e:
             errors.append(f"Object {i + 1}: {e}")
 
@@ -155,10 +161,25 @@ def bulk_import_json(raw: str, *, tx_func, upsert_course, upsert_module, upsert_
     return imported, errors
 
 
-def _import_one_object(obj: dict, *, upsert_course, upsert_module, upsert_lecture) -> None:
+def _embedded_assignments(obj: dict) -> list:
+    """Assignments written inside a course document: course-level ones and those under each lecture."""
+    out = [a for a in (obj.get("assignments") or []) if isinstance(a, dict) and a.get("title")]
+    for i, module in enumerate(obj.get("modules") or []):
+        mid = module.get("module_id") or module.get("id") or f"M{i}"
+        for j, lecture in enumerate(module.get("lectures") or []):
+            lid = lecture.get("lecture_id") or lecture.get("id") or f"{mid}_L{j}"
+            for k, a in enumerate(lecture.get("assignments") or []):
+                if isinstance(a, dict) and a.get("title"):
+                    out.append({**a, "assignment_id": a.get("assignment_id") or f"{lid}-A{k:02d}",
+                                "due_after_lecture": a.get("due_after_lecture") or lid})
+    return out
+
+
+def _import_one_object(obj: dict, *, upsert_course, upsert_module, upsert_lecture):
+    """Import one object; returns the course id when it was a whole course."""
     if "modules" in obj:
-        _import_course(obj, upsert_course=upsert_course, upsert_module=upsert_module,
-                       upsert_lecture=upsert_lecture)
+        return _import_course(obj, upsert_course=upsert_course, upsert_module=upsert_module,
+                              upsert_lecture=upsert_lecture)
     elif "lectures" in obj and "course_id" in obj:
         _import_module(obj, upsert_module=upsert_module, upsert_lecture=upsert_lecture)
     elif "lecture_id" in obj or ("title" in obj and "video_recipe" in obj):
@@ -193,6 +214,7 @@ def _import_course(obj: dict, *, upsert_course, upsert_module, upsert_lecture) -
             lid = lecture.get("lecture_id") or lecture.get("id") or f"{mid}_L{j}"
             upsert_lecture(lid, mid, course_id, lecture.get("title", f"Lecture {j}"),
                            lecture.get("duration_min", 60), j, lecture)
+    return course_id
 
 
 def _import_module(obj: dict, *, upsert_module, upsert_lecture) -> None:
