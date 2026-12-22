@@ -1,5 +1,5 @@
 """
-Timeline Editor — drag scene order, set duration overrides, re-export.
+Timeline Editor — edit, order, add and remove scenes, with undo; suggestions from the Professor; render.
 """
 
 import json
@@ -11,6 +11,7 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.clip_manager_headless import ClipManagerHeadless
 from core.database import get_all_courses, get_modules, get_lectures
 from core.ui_mode import require_ui_mode
 from media.output_paths import resolve_full_video_path
@@ -73,10 +74,39 @@ st.markdown(
 
 # Session state for editable scene list
 state_key = f"scenes_{lec_row['id']}"
-if state_key not in st.session_state or st.button("Reset to Original"):
-    st.session_state[state_key] = [dict(s) for s in scenes]
+if state_key not in st.session_state:
+    st.session_state[state_key] = ClipManagerHeadless()
+    st.session_state[state_key].load(scenes)
+mgr: ClipManagerHeadless = st.session_state[state_key]
 
-editable = st.session_state[state_key]
+b0, b1, b2, b3 = st.columns([1, 1, 1.4, 2])
+if b0.button("Undo", disabled=not mgr.can_undo, use_container_width=True):
+    mgr.undo()
+    st.rerun()
+if b1.button("Redo", disabled=not mgr.can_redo, use_container_width=True):
+    mgr.redo()
+    st.rerun()
+if b2.button("Reset to original", use_container_width=True):
+    mgr.replace(scenes)
+    st.rerun()
+if b3.button("Ask the Professor to edit", use_container_width=True, help="Suggests an order, headings and scenes to drop. You can undo it."):
+    try:
+        from llm.providers import cfg_from_settings
+        from llm.video_editing_agent import VideoEditingAgent, apply_suggestions
+        with st.spinner("The Professor reads the scenes..."):
+            idea = VideoEditingAgent(cfg_from_settings()).analyze_scenes(mgr.clips, lec_data["title"], lec_data["course_title"])
+        changed, did = apply_suggestions(mgr.clips, idea)
+        if any(did.values()):
+            mgr.replace(changed)
+        st.session_state[state_key + "_note"] = (f"{did['headings']} headings, {did['dropped']} scenes dropped, order {'changed' if did['reordered'] else 'kept'}. "
+                                                 + str(idea.get("reasoning") or ""))
+        st.rerun()
+    except Exception as e:  # noqa: BLE001 - shown to the user
+        st.error(f"The Professor could not edit this: {e}")
+if st.session_state.get(state_key + "_note"):
+    st.info(st.session_state.pop(state_key + "_note"))
+
+editable = mgr.clips
 n = len(editable)
 
 for i, scene in enumerate(editable):
@@ -86,36 +116,47 @@ for i, scene in enumerate(editable):
             st.markdown(f"<span style='color:#00d4ff;font-family:monospace;font-weight:bold;font-size:1.1rem;'>{i+1}</span>", unsafe_allow_html=True)
         with c1:
             _bid = scene.get("block_id", i)
+            _key = f"{lec_row['id']}_{mgr.revision}_{i}"
             _screen = scene.get("on_screen") if isinstance(scene.get("on_screen"), dict) else {}
-            _head = st.text_input(f"Heading, scene {_bid}", _screen.get("heading", ""), key=f"head_{state_key}_{_bid}",
+            _head = st.text_input(f"Heading, scene {_bid}", _screen.get("heading", ""), key=f"head_{_key}",
                                   placeholder="made from the narration when empty", label_visibility="collapsed")
             if _head != _screen.get("heading", ""):
-                editable[i]["on_screen"] = {"layout": "points", **_screen, "heading": _head}
-            editable[i]["narration_prompt"] = st.text_area(f"Narration, scene {_bid}", scene.get("narration_prompt", ""), height=90,
-                                                            key=f"say_{state_key}_{_bid}", label_visibility="collapsed")
+                mgr.update(i, on_screen={"layout": "points", **_screen, "heading": _head})
+            _say = st.text_area(f"Narration, scene {_bid}", scene.get("narration_prompt", ""), height=90,
+                                                            key=f"say_{_key}", label_visibility="collapsed")
+            if _say != scene.get("narration_prompt", ""):
+                mgr.update(i, narration_prompt=_say)
         with c2:
             new_dur = st.number_input(
                 f"Minimum length in seconds, scene {_bid}",
                 min_value=0,
                 max_value=600,
                 value=int(scene.get("duration_override_s") or 0),
-                key=f"dur_{state_key}_{_bid}",
+                key=f"dur_{_key}",
                 label_visibility="collapsed",
             )
-            editable[i]["duration_override_s"] = new_dur
+            if new_dur != int(scene.get("duration_override_s") or 0):
+                mgr.update(i, duration_override_s=new_dur)
+            a0, a1 = st.columns(2)
+            if a0.button("Add below", key=f"add_{_key}", use_container_width=True):
+                used = {str(s.get("block_id")) for s in editable}
+                mgr.add({"block_id": next(b for b in (f"N{k}" for k in range(1, 999)) if b not in used), "narration_prompt": "", "duration_s": 0}, i + 1)
+                st.rerun()
+            if a1.button("Remove", key=f"del_{_key}", disabled=n < 2, use_container_width=True):
+                mgr.remove(i)
+                st.rerun()
         with c3:
             btn_col = st.container()
             if i > 0:
-                if btn_col.button("^", key=f"up_{state_key}_{i}", help="Move up"):
-                    editable[i], editable[i-1] = editable[i-1], editable[i]
-                    st.session_state[state_key] = editable
+                if btn_col.button("^", key=f"up_{_key}", help="Move up"):
+                    mgr.move(i, i - 1)
                     st.rerun()
             if i < n-1:
-                if btn_col.button("v", key=f"dn_{state_key}_{i}", help="Move down"):
-                    editable[i], editable[i+1] = editable[i+1], editable[i]
-                    st.session_state[state_key] = editable
+                if btn_col.button("v", key=f"dn_{_key}", help="Move down"):
+                    mgr.move(i, i + 1)
                     st.rerun()
 
+editable = [s for s in mgr.clips if str(s.get("narration_prompt") or "").strip()]  # an empty new scene says nothing yet
 if st.button("Save these scenes to the lecture", use_container_width=True, type="primary"):
     from core.database import update_lecture_data
     _saved = json.loads(lec_row.get("data") or "{}")

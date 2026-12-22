@@ -164,14 +164,27 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
 
     outputs: list[Path] = []
     # slides are flat colour with fine text: a quality target instead of a bitrate, and colours every player shows right
-    encode = {"codec": "libx264", "audio_codec": "aac", "audio_bitrate": "160k", "verbose": False, "logger": None, "threads": os.cpu_count() or 4,
-              "ffmpeg_params": ["-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]}
+    from media.hw_detect import CPU, best_encoder
+
+    def _write(clip, out: Path) -> str:
+        """The graphics card's encoder when it works; the processor's when the card refuses (busy, too many videos at once)."""
+        for codec, params in dict.fromkeys((c, tuple(p)) for c, p in (best_encoder(), CPU)):
+            try:
+                clip.write_videofile(str(out), fps=actual_fps, temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"), codec=codec, ffmpeg_params=list(params),
+                                     audio_codec="aac", audio_bitrate="160k", verbose=False, logger=None, threads=os.cpu_count() or 4)
+                return codec
+            except (OSError, ValueError) as e:
+                if codec == CPU[0]:
+                    raise
+                log_error(f"{lid}: {codec} did not work ({str(e)[:160]}); using the processor", category="render", error_id="GPU_ENCODER")
+        return ""
+    encoder = CPU[0]
     if chunk_by_scene:
         for scene in built:
             out = get_scene_video_path(lecture_data, scene.block_id, output_dir, suffix=suffix)
             out.parent.mkdir(parents=True, exist_ok=True)
             clip = scene.clip(actual_fps)
-            clip.write_videofile(str(out), fps=actual_fps, temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"), **encode)
+            encoder = _write(clip, out)
             clip.close()
             if scene.cues:
                 write_files(out, scene.cues)
@@ -180,7 +193,7 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
         final, all_cues, chapters = assemble(built, actual_fps, bool(vfx.get("transitions", True)))
         out = get_full_video_path(lecture_data, output_dir, suffix=suffix)
         out.parent.mkdir(parents=True, exist_ok=True)
-        final.write_videofile(str(out), fps=actual_fps, temp_audiofile=str(temp_dir / f"{out.stem}_TEMP_audio.m4a"), **encode)
+        encoder = _write(final, out)
         final.close()
         if all_cues:
             write_files(out, all_cues, chapters)
@@ -201,7 +214,7 @@ def render_lecture(lecture_data: dict, output_dir: Path, chunk_by_scene: bool = 
     add_xp(100, f"Rendered lecture {lid}", "video")
     log_render(lid, "completed", duration_s=time.time() - _render_t0, scenes=len(scenes))
     write_render_metadata(lecture_data, outputs, output_dir, chunk_by_scene=chunk_by_scene, suffix=suffix, output_mode=output_mode,
-                          voiced=all(b.voiced for b in built), scenes=len(built), missing_scenes=failed_scenes)
+                          voiced=all(b.voiced for b in built), scenes=len(built), missing_scenes=failed_scenes, encoder=encoder)
     return outputs
 
 

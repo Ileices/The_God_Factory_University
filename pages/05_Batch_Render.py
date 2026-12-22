@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.database import get_all_courses, get_modules, get_lectures, get_setting, save_setting
 from core.ui_mode import require_ui_mode
+from ui.progress_ux import ETAProgressTracker
 from ui.theme import inject_theme, gf_header, section_divider, play_sfx, help_button
 
 inject_theme()
@@ -162,12 +163,10 @@ enrich_before = st.checkbox(
     help="Uses the configured LLM to rewrite generic narration into real educational scripts before rendering.",
 )
 
-col_a, col_b = st.columns(2)
-with col_a:
-    fps = st.select_slider("Output FPS", options=[10, 15, 24], value=15)
-with col_b:
-    resolution = st.selectbox("Resolution", ["960x540", "1280x720", "1920x1080"], index=0)
-res_w, res_h = map(int, resolution.split("x"))
+# size and frame rate are the University's video options (below); this page used to render everything at 960x540, 15 frames
+fps = int(get_setting("video_fps", "24"))
+res_w, res_h = int(get_setting("video_width", "1280")), int(get_setting("video_height", "720"))
+st.caption(f"Videos are made at {res_w}x{res_h}, {fps} frames a second. Change this under Visual Effects below.")
 
 START_KEY = "batch_start"
 
@@ -180,7 +179,7 @@ _shared = st.session_state["_render_shared"]
 def do_batch_render(queue_snapshot, fps, res_w, res_h, do_enrich=False):
     from media.video.encoder import render_lecture
     log = []
-    total = len(queue_snapshot)
+    tracker = ETAProgressTracker(len(queue_snapshot))
 
     for idx, item in enumerate(queue_snapshot):
         # Check abort flag
@@ -235,7 +234,9 @@ def do_batch_render(queue_snapshot, fps, res_w, res_h, do_enrich=False):
             log.append(f"[OK]  {lec_row['title']}")
         except Exception as e:
             log.append(f"[ERR] {lec_row['title']}: {e}")
-        _shared["progress"] = (idx + 1) / total
+        tracker.tick()
+        _shared["progress"] = tracker.fraction
+        _shared["eta"] = tracker.status_line()
         _shared["log"] = log[:]
     _shared["state"] = "done"
     _shared["log"] = log
@@ -248,6 +249,7 @@ if _shared["state"] == "idle":
             _shared["state"] = "running"
             _shared["log"] = []
             _shared["progress"] = 0
+            _shared["eta"] = ""
             _shared["abort"] = False
             t = threading.Thread(target=do_batch_render, args=(queue, fps, res_w, res_h, enrich_before), daemon=True)
             t.start()
@@ -256,13 +258,14 @@ if _shared["state"] == "idle":
 
 if _shared["state"] == "running":
     prog = _shared["progress"]
-    st.progress(prog, text=f"Rendering... {int(prog*100)}%")
+    st.progress(prog, text=f"Rendering: {_shared.get('eta') or 'the first lecture'}")
     log_text = "\n".join(_shared["log"][-20:])
     if log_text:
         st.code(log_text, language="bash")
-    if st.button("Abort", type="secondary"):
-        _shared["abort"] = True
-        _shared["state"] = "idle"
+    if _shared.get("abort"):
+        st.caption("Stopping after the lecture that is being made now.")
+    elif st.button("Stop after this lecture", type="secondary"):
+        _shared["abort"] = True  # the thread ends by itself: starting a second one meanwhile would render the same files twice
         st.rerun()
     time.sleep(1)
     st.rerun()

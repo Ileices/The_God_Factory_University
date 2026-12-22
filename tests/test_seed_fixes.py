@@ -302,3 +302,34 @@ def test_every_slide_layout_draws_and_narration_is_said_as_written():
         assert f(0.0).shape == (360, 640, 3) and f(3.9).shape == (360, 640, 3)
     assert len(scenes_from_text({"title": "T", "generated_sections": [{"title": "One", "content": "word " * 40}]})) == 1
     assert scenes_from_text({"title": "Only a title"})[0]["narration_prompt"].startswith("Only a title")
+
+
+def test_scene_list_undo_and_editing_suggestions():
+    from core.clip_manager_headless import ClipManagerHeadless
+    from llm.video_editing_agent import apply_suggestions
+    scenes = [{"block_id": b, "narration_prompt": f"say {b}"} for b in "ABCDE"]
+    m = ClipManagerHeadless()
+    m.load(scenes)
+    assert not m.update(0, narration_prompt="say A") and not m.can_undo, "typing nothing new is not a step"
+    m.update(0, narration_prompt="new"); m.move(0, 2); m.remove(4)
+    assert [s["block_id"] for s in m.clips] == ["B", "C", "A", "D"]
+    m.undo(); m.undo(); m.undo()
+    assert m.clips == scenes and m.redo() and m.clips[0]["narration_prompt"] == "new"
+    # numbers mean the scenes as they were shown: dropping one must not shift the others
+    out, did = apply_suggestions(scenes, {"order": [2, 1, 4], "drop": [0], "headings": {"2": "Start here", "9": "x"}})
+    assert [s["block_id"] for s in out] == ["C", "D", "B", "E"] and out[0]["on_screen"]["heading"] == "Start here", out
+    assert did == {"dropped": 1, "reordered": True, "headings": 1} and "on_screen" not in scenes[2]
+    out, did = apply_suggestions(scenes, {"order": "nonsense", "drop": [0, 1, 2, 3], "headings": None})
+    assert out == scenes and not any(did.values()), "a bad answer changes nothing"
+
+
+def test_encoder_falls_back_to_the_processor(monkeypatch):
+    from media import hw_detect
+    monkeypatch.setenv("GFU_ENCODER", "cpu")
+    hw_detect.best_encoder.cache_clear()
+    assert hw_detect.best_encoder() == hw_detect.CPU
+    monkeypatch.delenv("GFU_ENCODER")
+    monkeypatch.setattr(hw_detect, "ffmpeg_exe", lambda: "no-such-ffmpeg")
+    hw_detect.best_encoder.cache_clear()
+    assert hw_detect.best_encoder() == hw_detect.CPU
+    hw_detect.best_encoder.cache_clear()

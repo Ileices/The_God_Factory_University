@@ -324,7 +324,7 @@ class Slide:
             d.text((x + self.u * 3, y + self.u * 2.4), wrap(b["title"], font("semibold", self.u * 4.4), w - self.u * 6)[0] if b["title"] else "",
                    font=font("semibold", self.u * 4.4), fill=(INK["accent"], INK["gold"])[i] if on else INK["soft"])
             if on:
-                self._list(d, b["points"], len(b["points"]) + 1, x, y + self.u * 10, w - self.u * 2, self.bottom - y - self.u * 12, "dot", 4.4)
+                self._list(d, b["points"], len(b["points"]) + 1, x + self.u * 1.5, y + self.u * 10, w - self.u * 4.5, self.bottom - y - self.u * 12, "dot", 4.4)
 
     def _draw_flow(self, im, d, n: int) -> None:
         y = self._heading(d, self.s["heading"], self.top)
