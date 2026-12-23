@@ -315,3 +315,16 @@ def test_encoder_falls_back_to_the_processor(monkeypatch, tmp_path):
     hw_detect.best_encoder.cache_clear()
     assert hw_detect.best_encoder() == hw_detect.CPU, "the second program uses what the first one found"
     hw_detect.best_encoder.cache_clear()
+
+
+def test_several_writes_are_one_change():
+    with pytest.raises(RuntimeError), db.together():
+        db.set_setting("together_a", "1")
+        assert db.get_setting("together_a", "") == "1", "seen by the calls inside"
+        raise RuntimeError("the power fails here")
+    assert db.get_setting("together_a", "") == ""
+    with db.together():
+        db.set_setting("together_a", "2")
+        with db.together():
+            db.set_setting("together_b", "3")
+    assert (db.get_setting("together_a", ""), db.get_setting("together_b", "")) == ("2", "3")

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -158,8 +159,30 @@ def _conn() -> sqlite3.Connection:
     return con
 
 
+_joined = threading.local()
+
+
+@contextmanager
+def together():
+    """Several calls as one change: all of it is kept or nothing, and the disk is waited for once instead of each time.
+    Keep it short: until it ends, nobody else can write."""
+    if getattr(_joined, "con", None) is not None:
+        yield
+        return
+    with tx() as con:
+        _joined.con = con
+        try:
+            yield
+        finally:
+            _joined.con = None
+
+
 @contextmanager
 def tx():
+    con = getattr(_joined, "con", None)
+    if con is not None:
+        yield con
+        return
     con = _conn()
     try:
         yield con

@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 from academics import audit as _audit, load as _load, reader as _reader, writing as _w
 from core import paths
-from core.database import get_setting, save_assignment, set_setting, tx, unlock_achievement, upsert_course, upsert_lecture, upsert_module
+from core.database import get_setting, save_assignment, set_setting, together, tx, unlock_achievement, upsert_course, upsert_lecture, upsert_module
 
 RENDER = "render"
 STALE_S = 90  # a worker that has not reported for this long is gone
@@ -176,9 +176,10 @@ def _set_subject(course_id: str, name: str) -> None:
 
 def save(doc: dict) -> None:
     """Keep a document, bring what is finished to the campus and write its syllabus."""
-    known = _publish(doc)
     done = doc.get("status") == "complete"
-    _put(doc, known, _audit.course(doc)["score"] if done else None)
+    score = _audit.course(doc)["score"] if done else None
+    with together():
+        _put(doc, _publish(doc), score)
     if doc.get("modules") and (done or doc.get("status") == "planning"):
         write_syllabus(doc)
 
@@ -197,24 +198,24 @@ def put_step(course_id: str, step: str, part: dict) -> dict:
     if live(course_id):
         raise DeskError("The University is writing this course itself just now.")
     for attempt in range(200):
-        r = _row(course_id)
-        if r is None:
-            raise DeskError(f"There is no course {course_id} at the desk.")
-        doc = json.loads(r["doc"])
-        _w.put_piece(doc, step, part)
-        if doc.get("status") == "writing" and not _w.steps(doc):
-            doc["status"] = "complete"
-        _w.finish(doc)
-        with tx() as con:
+        with together(), tx() as con:
+            r = _row(course_id)
+            if r is None:
+                raise DeskError(f"There is no course {course_id} at the desk.")
+            doc = json.loads(r["doc"])
+            _w.put_piece(doc, step, part)
+            if doc.get("status") == "writing" and not _w.steps(doc):
+                doc["status"] = "complete"
+            _w.finish(doc)
             ok = con.execute("UPDATE course_docs SET doc=?, title=?, subject=?, status=?, updated=? WHERE course_id=? AND updated=?",
                              (json.dumps(doc, ensure_ascii=False), doc.get("title") or r["title"], doc.get("subject") or "", doc.get("status"), max(time.time(), r["updated"] + 1e-3), course_id, r["updated"])).rowcount
+            if ok:
+                con.execute("UPDATE course_docs SET published=? WHERE course_id=?", (json.dumps(_publish(doc)), course_id))
+                now = state(course_id)
         if ok:
-            known = _publish(doc)
-            with tx() as con:
-                con.execute("UPDATE course_docs SET published=? WHERE course_id=?", (json.dumps(known), course_id))
             if doc.get("status") in ("planning", "complete") and doc.get("modules"):
                 write_syllabus(doc)
-            return state(course_id)
+            return now
         time.sleep(0.01 * (attempt % 10 + 1))
     raise DeskError("The course is being changed by too many at once; send the step again.")
 
