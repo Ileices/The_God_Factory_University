@@ -34,7 +34,7 @@ VOICES = {
 # the voice chosen for the online service, and the one here that is closest to it
 _LIKE = {"guy": "am_michael", "davis": "am_puck", "brian": "am_michael", "andrew": "am_fenrir", "ryan": "bm_george", "william": "bm_george",
          "sonia": "bf_emma", "natasha": "bf_emma", "libby": "bf_emma", "jenny": "af_bella", "emma": "af_bella"}
-THREADS = 4  # one sentence gains little from more
+THREADS = 4  # one sentence gains little from more. Measured with 32 cores: 10 times real time with 16 texts at once; other splits are slower, memory is the limit
 _make, _phonemes = threading.Lock(), threading.Lock()
 _engine = None
 

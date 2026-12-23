@@ -286,7 +286,7 @@ class Writer:
         r = self._ask_json(system, user, schema, purpose, max_tokens * 2 + 600)  # a limit only stops an endless answer; a cut-off one is lost
         if not isinstance(r, dict):
             raise ValueError(f"the model gave no usable answer for {purpose}")
-        return plain(r)
+        return ended(plain(r), schema)
 
     def _checkpoint(self, course: dict) -> None:
         self.save(course)
@@ -953,6 +953,23 @@ def plain(x: Any) -> Any:
     if isinstance(x, list):
         return [plain(y) for y in x]
     return {k: plain(v) for k, v in x.items()} if isinstance(x, dict) else x
+
+
+def ended(x: Any, schema: dict) -> Any:
+    """A field that ran into its limit stops in the middle of a word: it goes back to its last whole sentence, line or word."""
+    if isinstance(x, dict):
+        return {k: ended(v, (schema.get("properties") or {}).get(k) or {}) for k, v in x.items()}
+    if isinstance(x, list):
+        return [ended(v, schema.get("items") or {}) for v in x]
+    most = schema.get("maxLength") or 0
+    if not isinstance(x, str) or not most or len(x) < most - 2 or re.search(r"[.!?)\]\"]\s*$", x):
+        return x
+    if "\n" in x.strip():
+        return x.rstrip().rpartition("\n")[0].rstrip()
+    whole = re.match(r"(?s).*[.!?](?=\s)", x)
+    if whole and len(whole.group(0)) > most * 0.35:
+        return whole.group(0)
+    return x.rpartition(" ")[0].rstrip(" ,;:-") or x
 
 
 def _redo(old: Any) -> str:

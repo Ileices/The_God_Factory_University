@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from academics import audit, load, reader, writing
+from academics import audit, load, reader, schemas, writing
 from tests.fake_model import FakeModel
 
 
@@ -232,3 +232,21 @@ def test_one_number_written_two_ways_is_one_option():
     ask = {"type": "choice", "q": "Solve for x: 3(2x - 1) + 5 = 16", "answer": "x = 7/3"}
     assert question({**ask, "options": ["x = 2.33", "x = 7/3", "x = 3"]})
     assert not question({**ask, "options": ["x = 2", "x = 7/3", "x = 3"]})
+
+
+def test_a_field_at_its_limit_ends_with_a_whole_sentence():
+    sc = schemas.obj([], goal=schemas.text("", 60), code=schemas.text("", 30), points=schemas.arr(schemas.text("", 20)), free=schemas.text())
+    long = "The student can bake a loaf at home. After that they learn mo"[:60]
+    r = writing.ended({"goal": long, "code": "print(1)\nprint(2)\nprint(33333", "points": ["a list of many wor", "short"], "free": long}, sc)
+    assert r == {"goal": "The student can bake a loaf at home.", "code": "print(1)\nprint(2)", "points": ["a list of many", "short"], "free": long}
+    assert writing.ended({"goal": "x" * 59 + "."}, sc)["goal"].endswith("x.")
+
+    def limits(x, path=""):
+        if x.get("type") == "string" and "enum" not in x and "maxLength" not in x:
+            yield path
+        for k, v in (x.get("properties") or {}).items():
+            yield from limits(v, f"{path}.{k}")
+        if x.get("items"):
+            yield from limits(x["items"], path)
+    free = {p.split(".")[-1] for sc in (schemas.scenes(2, 3), schemas.outline({"modules": 2}), schemas.practice(2, 1), schemas.quiz(3), schemas.HOMEWORK, schemas.TERMS, schemas.FORM_FILL) for p in limits(sc)}
+    assert free == {"task", "solution", "do", "with", "starter"}, free  # only what a student reads at length may be long
