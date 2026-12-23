@@ -1306,12 +1306,16 @@ def syllabus(course: dict) -> dict[str, Any]:
         if w == weeks:
             due += (["Final project"] if p.get("project_hours") else []) + ([f"Final exam ({p['final_min']} minutes)"] if p.get("final_min") else [])
         rows.append({"week": w, "lectures": [{"id": x["lecture_id"], "title": x["title"], "objectives": x.get("learning_objectives") or []} for x in now], "due": due})
+    hours, pace = p.get("hours"), p.get("hours_per_week")
+    if course.get("status") == "complete" and course.get("measured"):  # written: what is there counts, not what was planned
+        got = course["measured"]
+        hours, pace = {"class": got["class_hours"], "reading, homework and exams": got["own_hours"], "total": got["hours"]}, round(got["hours"] / weeks, 1)
     names = {"practice": "Practice", "quizzes": "Module quizzes", "homework": "Homework", "midterm": "Midterm exam", "project": "Project", "final": "Final exam"}
     return {"course_id": course["course_id"], "title": course.get("title") or (course.get("form") or {}).get("topic", ""), "subject": course.get("subject") or "Other", "level": p.get("level_label", course.get("level")),
             "description": course.get("description", ""), "outcomes": list(course.get("learning_outcomes") or []), "prerequisites": course.get("prerequisites") or [], "credits": course.get("credits") if course.get("status") == "complete" else p.get("credits"),
             "credits_note": load.in_words(course["measured"]) if course.get("status") == "complete" and course.get("measured") else
             (f"planned for {p['credits']:g} credit{'' if p['credits'] == 1 else 's'}; the credit given is measured from the finished course" if p.get("credits") else "a short course; credit is measured when it is written"),
-            "hours": p.get("hours"), "hours_per_week": p.get("hours_per_week"), "weeks": weeks, "modules": [{"id": m["module_id"], "title": m["title"], "goal": m.get("goal", ""), "lectures": [x["title"] for x in m.get("lectures") or []]} for m in course.get("modules") or []],
+            "hours": hours, "hours_per_week": pace, "weeks": weeks, "modules": [{"id": m["module_id"], "title": m["title"], "goal": m.get("goal", ""), "lectures": [x["title"] for x in m.get("lectures") or []]} for m in course.get("modules") or []],
             "schedule": rows, "grading": [{"part": names[k2], "percent": v} for k2, v in (p.get("weights") or {}).items() if v], "grade_scale": "A 90-100, B 80-89, C 70-79, D 60-69, F below 60. 70 passes.",
             "policies": ["Work you hand in is your own; say where help, including an AI's, was used.", "Every piece of graded work can be handed in again; the better grade counts.", "There are no deadlines but your own: the weeks are a recommended pace."],
             "form": course.get("form") or {}, "status": course.get("status"), "exams": [k3 for x, k3 in kinds.items() if p.get(x)]}

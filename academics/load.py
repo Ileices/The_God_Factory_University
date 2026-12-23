@@ -46,7 +46,7 @@ _ALIASES = {"freshman": "Undergraduate", "sophomore": "Undergraduate", "junior":
 
 # what a student can ask for: how many lessons, and what comes with them
 SIZES: dict[str, dict[str, Any]] = {
-    "lesson": {"label": "One lesson (about an hour or two)", "lectures": 1, "modules": 1, "weeks": 1},
+    "lesson": {"label": "One lesson (an evening)", "lectures": 1, "modules": 1, "weeks": 1},
     "mini": {"label": "Mini course (a weekend)", "lectures": 4, "modules": 2, "weeks": 1},
     "short": {"label": "Short course (about 2 to 4 weeks)", "lectures": 9, "modules": 3, "weeks": 3},
     "1": {"label": "1-credit course", "lectures": 15, "modules": 5, "weeks": 5},

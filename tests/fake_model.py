@@ -74,7 +74,8 @@ class FakeModel:
         return self._phrase(4)
 
     def question(self, props: dict) -> dict:
-        kind = props["type"]["enum"][self._next() % len(props["type"]["enum"])]
+        kinds = (props.get("type") or {}).get("enum") or ["choice"]
+        kind = kinds[self._next() % len(kinds)]
         q = {"q": f"What happens to the {self._phrase(5)}?", "type": kind, "explain": self._phrase(8), "skill": "apply", "answer": self._phrase(4)}
         if kind == "choice":
             q["options"] = [self._phrase(3) for _ in range(4)]
