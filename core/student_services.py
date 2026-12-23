@@ -232,7 +232,7 @@ def placement_start(subject: str, questions: list) -> dict:
 def placement_finish(test_id: str, answers: dict) -> dict:
     """Grade the answers ({question id or number: answer}) and say where to start."""
     from core import placement
-    from core.grading import _same_answer
+    from academics.marking import same_answer
     db = _db()
     qs = placement.get_test_questions(test_id, db.tx)
     if not qs:
@@ -241,5 +241,5 @@ def placement_finish(test_id: str, answers: dict) -> dict:
     for i, q in enumerate(qs, 1):
         given = str(answers.get(q["id"], answers.get(str(i), answers.get(i, ""))) or "")
         if q["id"] not in done:
-            placement.record_answer(test_id, q["id"], given, _same_answer(given, q["correct_answer"], json.loads(q["choices_json"] or "[]")), 0, db.tx)
+            placement.record_answer(test_id, q["id"], given, same_answer(given, q["correct_answer"], json.loads(q["choices_json"] or "[]")), 0, db.tx)
     return placement.finish_test(test_id, db.tx)

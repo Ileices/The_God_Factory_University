@@ -64,6 +64,7 @@ def test_plan_waits_for_the_student_then_becomes_a_course(home):
     assert rows("SELECT title FROM lectures WHERE id=?", lec[0]["lecture_id"])[0]["title"] == "Why packets"
     kinds = [a["type"] for a in db.get_assignments(cid)]
     assert kinds.count("quiz") == 2 and kinds.count("homework") == 2
+    assert Path(desk.syllabi()[0]["file"]).read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
     assert len(desk.syllabi()) == 1 and (home / "data" / "syllabi" / "_old").is_dir()  # renamed: the first version is kept, out of the way
     assert "Why packets" in desk.syllabus(cid)["markdown"] and "Why packets" in desk.page(cid)
     assert desk.textbook(cid).is_file()
@@ -128,6 +129,21 @@ def test_an_imported_course_is_adopted_audited_and_repaired():
     b = desk.audit("OLD1")
     assert b["score"] > a["score"] and desk.state("OLD1")["status"] == "complete"
     assert db.get_course("OLD1")["credits"] < 1 and len(rows("SELECT id FROM lectures WHERE course_id='OLD1'")) == 1
+
+
+def test_an_imported_course_is_changed_only_where_it_was_asked():
+    lec = lambda i: {"lecture_id": f"P{i}", "title": f"Part {i}", "learning_objectives": [f"Explain part {i}"], "core_terms": ["cable", "socket", "relay", "signal"],  # noqa: E731
+                     "video_recipe": {"scene_blocks": [{"block_id": "A", "narration_prompt": "Cables carry signals.", "duration_s": 60}]}}
+    assert db.bulk_import_json(json.dumps({"course_id": "OLD2", "title": "Parts", "credits": 3, "modules": [{"module_id": "PM1", "title": "One", "lectures": [lec(1), lec(2)]}]}))[0] == 1
+    desk.ask("OLD2", "jargon")
+    m = FakeModel()
+    assert desk.work("OLD2", m) == "" and set(m.calls) == {"terms"}
+    desk.ask("OLD2", "expand", "P1", "show how a cable is made")
+    assert desk.work("OLD2", FakeModel()) == ""
+    one, two = desk.get("OLD2")["modules"][0]["lectures"]
+    assert one["text"] and one["checks"] and not two.get("text") and not desk.get("OLD2")["modules"][0].get("quiz")
+    desk.ask("OLD2", "repair")  # the whole course: then all of it
+    assert desk.work("OLD2", FakeModel()) == "" and desk.get("OLD2")["modules"][0]["lectures"][1]["text"]
 
 
 def test_scenes_changed_in_the_editor_are_kept():
@@ -255,3 +271,21 @@ def test_answers_in_own_words_are_read_and_a_rubric_is_added_up():
     db.submit_assignment("H2", None, "text")
     g = grade_submission("H2", ask=down)
     assert not g["ok"] and next(a for a in db.get_assignments() if a["id"] == "H2")["score"] is None
+
+
+def test_videos_rendered_on_another_computer_are_taken_over(tmp_path, monkeypatch):
+    import media.output_paths as op
+    monkeypatch.setattr(op, "EXPORTS_ROOT", tmp_path / "exports")
+    doc = w.new_course({"topic": "Links", "size": "lesson"})
+    m = {"module_id": doc["course_id"] + "-M01", "title": "One", "planned": 1, "lectures": [{"lecture_id": doc["course_id"] + "-M01-L01", "title": "A", "sections": [{"id": "S1", "heading": "h", "text": "Some text."}]}]}
+    doc.update(title="Links", modules=[m], status="writing")
+    desk.put(doc)
+    lid = m["lectures"][0]["lecture_id"]
+    assert desk.videos(doc["course_id"]) == {}
+    (tmp_path / "x.mp4").write_bytes(b"film")
+    (tmp_path / "x.vtt").write_text("WEBVTT")
+    assert desk.take_videos(doc["course_id"], {lid: str(tmp_path / "x.mp4"), "nobody": str(tmp_path / "x.mp4")}) == 1
+    f = Path(desk.videos(doc["course_id"])[lid])
+    assert f.read_bytes() == b"film" and f.with_suffix(".vtt").is_file()
+    (tmp_path / "y.mp4").write_bytes(b"new film")
+    assert desk.take_videos(doc["course_id"], {lid: str(tmp_path / "y.mp4")}) == 1 and f.read_bytes() == b"new film" and (tmp_path / "x.mp4").read_bytes() == b"film"

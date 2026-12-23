@@ -41,6 +41,9 @@ DEFAULTS = {"goal": "", "level": "Undergraduate", "size": "short", "hours_per_we
 APPROACH = {"balanced": "Balance explanation and practice.", "hands-on": "Teach by doing: every idea is used in a task the student carries out while reading.",
             "theory": "Go deep: give the reasons, derive results, discuss assumptions and limits.", "exam": "Prepare for an exam: after each idea show how it is asked and how to answer it."}
 
+# what a student can ask to be done with a course; "render" is done by the video program, the rest by Writer.serve
+DO = ("expand", "rewrite", "grow", "repair", "jargon", "decompose", "bridge", "next", "prerequisites", "replan", "render")
+
 TEACHER = """You are a professor who writes complete teaching material. The student has only what you write: no other book, no teacher in the room.
 So you never write what should be explained, you explain it: you state the idea, give the reason it is true, work an example to its end with real numbers, names or code, and say what people get wrong.
 Never write "in this lecture we will", never announce, never promise, never fill space. Never invent sources, quotations, people or statistics; if you are not certain of a fact, leave it out or say it is uncertain."""
@@ -110,6 +113,30 @@ def find(course: dict, target: str) -> tuple[dict | None, dict | None]:
     return None, None
 
 
+def approve(course: dict, edits: dict | None = None) -> None:
+    """The student agrees to the syllabus, if they like with changes: {"title", "drop": [ids], "rename": {id: title}}.
+    From then on the lectures are what is left to write."""
+    e = edits or {}
+    if course.get("status") != "planning":
+        raise ValueError("This course is already approved.")
+    if not course.get("modules") or steps(course):
+        raise ValueError("The plan is not finished yet.")
+    names = [(find(course, i), str(name).strip()) for i, name in (e.get("rename") or {}).items()]
+    out = {id(x) for x in (lec or m for m, lec in (find(course, i) for i in e.get("drop") or [])) if x is not None}
+    mods = [(m, [x for x in m["lectures"] if id(x) not in out]) for m in course["modules"] if id(m) not in out]
+    if not any(keep for _, keep in mods):
+        raise ValueError("At least one lecture has to stay.")
+    course["title"] = str(e.get("title") or course["title"]).strip()[:200]
+    for (m, lec), name in names:
+        if (lec or m) and name:
+            (lec or m)["title"] = name[:200]
+    course["modules"] = [m for m, keep in mods if keep]
+    for m, keep in mods:
+        m["lectures"], m["planned"] = keep, len(keep)
+    course["load"].update(lectures=len(lectures(course)), modules=len(course["modules"]))
+    course["status"] = "writing"
+
+
 def _next_id(prefix: str, letter: str, have: list[str]) -> str:
     used = [int(x.group(1)) for x in (re.search(rf"{letter}(\d+)$", str(h)) for h in have) if x]
     return f"{prefix}-{letter}{max(used, default=0) + 1:02d}"
@@ -173,7 +200,13 @@ def steps(course: dict, video: bool = True) -> list[str]:
     out += [f"{k}:course" for k in ("midterm", "final") if p.get(f"{k}_min") and k not in kinds]
     if p.get("project_hours") and not course.get("project") or (course.get("project") or {}).get("redo"):
         out.append("project:course")
-    return out
+    return out if course.get("scope") is None else [s for s in out if _in_scope(course, s.partition(":")[2])]
+
+
+def _in_scope(course: dict, target: str) -> bool:
+    """A course that came from elsewhere is only changed where the student asked for it."""
+    m, _ = find(course, target)
+    return target in course["scope"] or m is not None and m["module_id"] in course["scope"]
 
 
 def progress(course: dict, video: bool = True) -> dict[str, Any]:
@@ -798,6 +831,74 @@ class Writer:
         course["status"] = "writing"
         self.save(course)
         return steps(course)
+
+    def fill(self, course: dict) -> None:
+        """The rest of the form, for a student who left fields blank; the plan's size and load follow from it."""
+        f, why = self.fill_form(course["fill"])
+        fresh = new_course(f, course_id=course["course_id"])
+        course.update(form=fresh["form"], load=fresh["load"], level=fresh["level"], why=why, fill=None)
+
+    def serve(self, course: dict, ask: dict, known: Callable[[], list[str]] | None = None) -> tuple[str, dict | None]:
+        """Do one thing a student asked for (see DO): (what was done, a new companion course or None). ask: {"do", "target",
+        "request", "amount", "size", "section", "form"}. known: titles and terms of the courses the student has finished."""
+        do, target, request = ask["do"], ask.get("target") or "course", str(ask.get("request") or "")
+        had = {m["module_id"] for m in course.get("modules") or []}
+        try:
+            return self._serve(course, ask, do, target, request, known)
+        finally:
+            if course.get("adopted"):  # asked for one lecture, it writes that lecture, not everything the course lacks
+                m, lec = find(course, target)
+                if do == "grow" or do == "repair" and m is None:
+                    course["scope"] = None
+                elif course.setdefault("scope", []) is not None and do in ("expand", "rewrite", "repair"):
+                    more = [lec["lecture_id"]] if lec else [m["module_id"]] if m else [x["module_id"] for x in course["modules"] if x["module_id"] not in had]
+                    course["scope"] += [x for x in more if x not in course["scope"]]
+                self.save(course)
+
+    def _serve(self, course: dict, ask: dict, do: str, target: str, request: str, known: Callable[[], list[str]] | None) -> tuple[str, dict | None]:
+        if do == "expand":
+            size = lambda: (len(lectures(course)), sum(len(x.get("sections") or []) for x in lectures(course)))  # noqa: E731
+            before = size()
+            self.expand(course, target, request, ask.get("amount") or 0)
+            after = size()
+            return (f"{after[0] - before[0]} new lectures planned" if after[0] > before[0] else f"{after[1] - before[1]} new sections planned"), None
+        if do == "rewrite":
+            return f"{len(self.rewrite(course, target, request, ask.get('section') or ''))} steps to do", None
+        if do == "grow":
+            return f"{len(self.grow(course, ask.get('size') or '1'))} steps to do", None
+        if do == "repair":
+            left = self.repair(course, "" if target == "course" else target)
+            return (f"{len(left)} steps to do" if left else "Nothing that writing can repair was found."), None
+        if do == "prerequisites":
+            self.run(course, "prerequisites:course")
+            return f"{len(course.get('prerequisites') or [])} found", None
+        if do == "replan":
+            if any(s.get("text") for x in lectures(course) for s in x.get("sections") or []):
+                raise ValueError("This course is written already. Expand it, or start a new one.")
+            f = {**course["form"], **{k: v for k, v in (ask.get("form") or {}).items() if v not in (None, "")}}
+            if request:
+                f["must_include"] = "; ".join(x for x in (f.get("must_include"), request) if x)
+            fresh = new_course(f, course_id=course["course_id"])
+            course.update({k: fresh[k] for k in ("form", "load", "level", "modules", "title", "description", "status", "prerequisites", "learning_outcomes")})
+            self.save(course)
+            return "planned again", None
+        if do == "jargon":
+            new = self.jargon(course)
+        elif do == "decompose":
+            new = self.decompose(course, target, ask.get("size") or "")
+        elif do == "bridge":
+            topics = [t for t in re.split(r"\s*[;\n]\s*", request) if t] or [p["topic"] for p in readiness(course, known() if known else []) if not p["covered"]]
+            if not topics:
+                raise ValueError("You already know what this course needs.")
+            new = bridge(course, topics)
+        elif do == "next":
+            new = sequel(course)
+        else:
+            raise ValueError(f"\"{do}\" cannot be done with a course. What can: {', '.join(DO)}.")
+        new.update(auto=do == "bridge", fill=None)
+        if not new.get("subject"):
+            new["subject"] = course.get("subject", "")
+        return f"{new['course_id']}: {new.get('title') or new['form']['topic']}", new
 
     # -- companion courses --
 

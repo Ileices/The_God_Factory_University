@@ -260,7 +260,7 @@ def markdown(s: dict) -> str:
 
 
 def textbook(c: dict, answers: bool = True) -> str:
-    """The course's text as one book: chapters, terms, problems, and all solutions at the end."""
+    """The course's text as one book in Markdown: chapters, terms, problems, and all solutions at the end."""
     out, sol = [f"# {c.get('title')}", c.get("description") or ""], []
     for i, m in enumerate(c.get("modules") or [], 1):
         out += [f"# {i}. {m.get('title')}", m.get("goal") or ""]
@@ -278,6 +278,18 @@ def textbook(c: dict, answers: bool = True) -> str:
     if answers and sol:
         out += ["# Solutions", *sol]
     return "\n\n".join(x for x in out if str(x).strip()) + "\n"
+
+
+def textbook_html(c: dict, answers: bool = True) -> str:
+    """The same book as a page with a table of contents; a browser prints it to PDF."""
+    toc: list[str] = []
+
+    def mark(h: re.Match) -> str:
+        toc.append(f"<a href=\"#c{len(toc)}\">{'&emsp;' if h.group(1) == '3' else ''}{h.group(2)}</a>")
+        return f"<h{h.group(1)} id=\"c{len(toc) - 1}\">{h.group(2)}</h{h.group(1)}>"
+    head, _, rest = textbook(c, answers).partition("\n")
+    body = re.sub(r"<h([23])>((?:\d+\.(?:\d+)? |Terms|Solutions).*?)</h\1>", mark, md(rest))
+    return shell(str(c.get("title") or "Textbook"), f"<h1>{e(head.lstrip('# '))}</h1><nav>{''.join(toc)}</nav>{body}")
 
 
 # ─── Any JSON ─────────────────────────────────────────────────────────────────

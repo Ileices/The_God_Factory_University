@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,7 +28,7 @@ from core.database import get_setting, save_assignment, set_setting, tx, unlock_
 
 RENDER = "render"
 STALE_S = 90  # a worker that has not reported for this long is gone
-DO = ("expand", "rewrite", "grow", "repair", "jargon", "decompose", "bridge", "next", "prerequisites", "replan", "render")
+DO = _w.DO
 
 
 class DeskError(ValueError):
@@ -89,10 +90,10 @@ def _adopt(old: dict) -> dict:
             if a["due_after_lecture"] not in ids:
                 continue
             if a["type"] in ("quiz", "exam") and a["questions"] and not m.get("quiz"):
-                m["quiz"] = {"title": a["title"], "kept": True, "covers": sorted(ids), "questions": [_w.matched({"q": q.get("prompt") or q.get("question") or "", "type": "choice" if q.get("choices") else "short",
+                m["quiz"] = {"title": a["title"], "kept": True, "assignment_id": a["assignment_id"], "covers": sorted(ids), "questions": [_w.matched({"q": q.get("prompt") or q.get("question") or "", "type": "choice" if q.get("choices") else "short",
                              "options": q.get("choices") or [], "answer": str(q.get("correct_answer") or q.get("answer") or ""), "explain": q.get("explanation") or ""}) for q in a["questions"] if isinstance(q, dict)]}
             elif a["type"] in ("homework", "essay", "lab") and not m.get("homework"):
-                m["homework"] = {"title": a["title"], "task": a["description"], "rubric": a["rubric"], "kept": True}
+                m["homework"] = {"title": a["title"], "task": a["description"], "rubric": a["rubric"], "kept": True, "assignment_id": a["assignment_id"]}
     return c
 
 
@@ -294,28 +295,12 @@ def approve(course_id: str, edits: dict | None = None) -> dict[str, Any]:
     """The student agrees to the syllabus, if they like with changes: {"title", "drop": [ids], "rename": {id: title},
     "add": what should be added}. Then the course is written."""
     e = edits or {}
-
-    def change(doc: dict) -> None:
-        if doc.get("status") != "planning":
-            raise DeskError("This course is already approved.")
-        if not doc.get("modules") or _w.steps(doc):
-            raise DeskError("The plan is not finished yet.")
-        doc["title"] = str(e.get("title") or doc["title"]).strip()[:200]
-        for i, name in (e.get("rename") or {}).items():
-            m, lec = _w.find(doc, i)
-            if (lec or m) and str(name).strip():
-                (lec or m)["title"] = str(name).strip()[:200]
-        gone = set(e.get("drop") or [])
-        for m in doc["modules"]:
-            m["lectures"] = [x for x in m["lectures"] if x["lecture_id"] not in gone]
-        doc["modules"] = [m for m in doc["modules"] if m["module_id"] not in gone and m["lectures"]]
-        if not doc["modules"]:
-            raise DeskError("At least one lecture has to stay.")
-        for m in doc["modules"]:
-            m["planned"] = len(m["lectures"])
-        doc["load"].update(lectures=len(_w.lectures(doc)), modules=len(doc["modules"]))
-        doc["status"] = "writing"
-    _edit(course_id, change)
+    try:
+        _edit(course_id, lambda doc: _w.approve(doc, e))
+    except DeskError:
+        raise
+    except ValueError as x:
+        raise DeskError(str(x)) from None
     if str(e.get("add") or "").strip():
         return ask(course_id, "expand", "course", str(e["add"]))
     start(course_id)
@@ -360,13 +345,7 @@ def audit(course_id: str) -> dict[str, Any]:
 
 def readiness(course_id: str) -> list[dict]:
     """What a course needs before its first lecture, and which of it the student's finished courses cover."""
-    from core.database import course_completion_pct, get_all_courses
-    known: list[str] = []
-    for c in get_all_courses():
-        if c["id"] != course_id and course_completion_pct(c["id"]) >= 80:
-            d = get(c["id"])
-            known += [str(d.get("title")), *map(str, d.get("learning_outcomes") or [])] + [t for x in _w.lectures(d) for t in [x["title"], *x.get("core_terms", []), *x.get("learning_objectives", [])]]
-    return _w.readiness(get(course_id), known)
+    return _w.readiness(get(course_id), known_topics(course_id))
 
 
 # ─── Looking ──────────────────────────────────────────────────────────────────
@@ -402,7 +381,7 @@ def state(course_id: str) -> dict[str, Any]:
     return {"course_id": course_id, "title": d.get("title") or (d.get("form") or {}).get("topic", ""), "subject": d.get("subject") or "Other", "level": d.get("level"), "status": status if r else "imported",
             "done": p["done"], "total": p["total"], "working": working, "error": (w["error"] or "") if w and not working else "", "text": text, "waiting": waiting, "needs_approval": planned and not working,
             "lectures": len(_w.lectures(d)), "ready": campus, "on_campus": campus > 0, "credits": d.get("credits") if status == "complete" or not r else (d.get("load") or {}).get("credits"),
-            "in_words": _load.in_words(d["measured"]) if d.get("measured") else "", "score": (r or {}).get("score"), "kind": (r or {}).get("kind") or "imported", "parent": d.get("parent_course_id") or d.get("bridge_for"),
+            "in_words": _load.in_words(d["measured"]) if d.get("measured") else "", "score": (r or {}).get("score"), "kind": (r or {}).get("kind") or "imported", "updated": (r or {}).get("updated") or 0, "parent": d.get("parent_course_id") or d.get("bridge_for"),
             "last_ask": {**json.loads(last["ask"]), "state": last["state"], "result": last["result"]} if last else None}
 
 
@@ -425,6 +404,40 @@ def renders() -> dict[str, Any]:
     return {"working": on, "note": w["note"] if on else "", "part": (w["part"] or 0.0) if on else 0.0, "waiting": [j for j in jobs if j["state"] == "waiting"][::-1], "last": [j for j in jobs if j["state"] in ("done", "failed")][:20]}
 
 
+def videos(course_id: str) -> dict[str, str]:
+    """The finished videos of a course on this computer, by lecture."""
+    from media.output_paths import resolve_full_video_path
+    doc = get(course_id)
+    found = {x["lecture_id"]: resolve_full_video_path({**x, "course_id": course_id, "module_id": m["module_id"]}) for m in doc["modules"] for x in m["lectures"]}
+    return {i: str(f) for i, f in found.items() if f.is_file()}
+
+
+def take_videos(course_id: str, files: dict[str, str]) -> int:
+    """Videos that another computer has rendered (Seed's mesh), by lecture, with the captions and picture next to them:
+    they take the place where this University's own renderer would have put them. No second copy where the disk allows it."""
+    from media.output_paths import EXPORTS_ROOT, get_full_video_path
+    doc, n = get(course_id), 0
+    for lid, name in files.items():
+        m, lec = _w.find(doc, lid)
+        src = Path(name)
+        if m is None or lec is None or not src.is_file():
+            continue
+        to = get_full_video_path({**lec, "course_id": course_id, "module_id": m["module_id"]}, EXPORTS_ROOT)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        for kind in (".mp4", ".vtt", ".srt", ".jpg"):
+            a, b = src.with_suffix(kind), to.with_suffix(kind)
+            if a.is_file() and not (b.exists() and os.path.samefile(a, b)):
+                new = b.with_name(b.name + ".new")
+                new.unlink(missing_ok=True)
+                try:
+                    os.link(a, new)
+                except OSError:  # another drive, or one that has no links
+                    shutil.copyfile(a, new)
+                os.replace(new, b)
+        n += 1
+    return n
+
+
 def page(course_id: str, answers: bool = False) -> str:
     """The whole course as a page to read."""
     return _reader.page(get(course_id), answers=answers)["html"]
@@ -435,7 +448,7 @@ def textbook(course_id: str, answers: bool = True) -> Path:
     doc = get(course_id)
     out = paths.EXPORTS / _w.slug(course_id, 80) / f"{_w.slug(doc.get('title') or 'textbook', 60)}-textbook.html"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(_reader.textbook(doc, answers), encoding="utf-8")
+    out.write_text(_reader.textbook_html(doc, answers), encoding="utf-8")
     return out
 
 
@@ -465,7 +478,7 @@ def write_syllabus(doc: dict) -> dict[str, str]:
         if f not in files.values():
             _put_away(f)
     files["html"].parent.mkdir(parents=True, exist_ok=True)
-    files["html"].write_text(_reader.syllabus_html(s), encoding="utf-8")
+    files["html"].write_text(_reader.page(s)["html"], encoding="utf-8")
     files["md"].write_text(_reader.markdown(s), encoding="utf-8")
     files["json"].write_text(json.dumps(s, indent=1, ensure_ascii=False), encoding="utf-8")
     _syllabus_index()
@@ -499,7 +512,7 @@ def syllabus(course_id: str) -> dict[str, Any]:
     """A course's syllabus: as data, as text to read, and where its files are."""
     doc = get(course_id)
     s = _w.syllabus(doc)
-    return {"syllabus": s, "markdown": _reader.markdown(s), "html": _reader.syllabus_html(s), "files": write_syllabus(doc)}
+    return {"syllabus": s, "markdown": _reader.markdown(s), "html": _reader.page(s)["html"], "files": write_syllabus(doc)}
 
 
 # ─── The model ────────────────────────────────────────────────────────────────
@@ -535,7 +548,10 @@ class Model:
 def _alive(w: dict) -> bool:
     if w.get("state") != "running" or time.time() - (w.get("beat") or 0) > STALE_S:
         return False
-    import psutil
+    try:
+        import psutil
+    except ImportError:  # asked by a program with another Python (Seed): the beat has to do
+        return True
     return psutil.pid_exists(int(w.get("pid") or 0))
 
 
@@ -677,9 +693,7 @@ def _course_lane(me: _Lane, model: Any) -> str:
         if doc.get("fill") is not None:
             me.set(note="filling in the rest of the form")
             try:
-                f, why = w.fill_form(doc["fill"])
-                fresh = _w.new_course(f, course_id=doc["course_id"])
-                doc.update(form=fresh["form"], load=fresh["load"], level=fresh["level"], why=why)
+                w.fill(doc)
             except Exception as e:  # noqa: BLE001  the usual values are there already
                 if getattr(e, "fatal", False):
                     return str(e)
@@ -715,57 +729,27 @@ def _course_lane(me: _Lane, model: Any) -> str:
     return ""
 
 
+def known_topics(course_id: str) -> list[str]:
+    """What the student's finished courses taught: titles, outcomes and terms."""
+    from core.database import course_completion_pct, get_all_courses
+    out: list[str] = []
+    for c in get_all_courses():
+        if c["id"] != course_id and course_completion_pct(c["id"]) >= 80:
+            d = get(c["id"])
+            out += [str(d.get("title")), *map(str, d.get("learning_outcomes") or [])] + [t for x in _w.lectures(d) for t in [x["title"], *x.get("core_terms", []), *x.get("learning_objectives", [])]]
+    return out
+
+
 def _do(w: _w.Writer, doc: dict, a: dict) -> str:
-    do, target = a["do"], a.get("target") or "course"
-    cid = doc["course_id"]
-    if do == "expand":
-        size = lambda: (len(_w.lectures(doc)), sum(len(x.get("sections") or []) for x in _w.lectures(doc)))  # noqa: E731
-        before = size()
-        w.expand(doc, target, a.get("request", ""), a.get("amount") or 0)
-        after = size()
-        return f"{after[0] - before[0]} new lectures planned" if after[0] > before[0] else f"{after[1] - before[1]} new sections planned"
-    if do == "rewrite":
-        return f"{len(w.rewrite(doc, target, a.get('request', ''), a.get('section', '')))} steps to do"
-    if do == "grow":
-        return f"{len(w.grow(doc, a.get('size') or '1'))} steps to do"
-    if do == "repair":
-        left = w.repair(doc, "" if target == "course" else target)
-        return f"{len(left)} steps to do" if left else "Nothing that writing can repair was found."
-    if do == "prerequisites":
-        w.run(doc, "prerequisites:course")
-        return f"{len(doc.get('prerequisites') or [])} found"
-    if do == "replan":
-        if any(s.get("text") for x in _w.lectures(doc) for s in x.get("sections") or []):
-            raise DeskError("This course is written already. Expand it, or start a new one.")
-        f = {**doc["form"], **{k: v for k, v in (a.get("form") or {}).items() if v not in (None, "")}}
-        if a.get("request"):
-            f["must_include"] = "; ".join(x for x in (f.get("must_include"), a["request"]) if x)
-        fresh = _w.new_course(f, course_id=cid)
-        doc.update({k: fresh[k] for k in ("form", "load", "level", "modules", "title", "description", "status", "prerequisites", "learning_outcomes")})
-        w.save(doc)
-        return "planned again"
-    if do == "jargon":
-        new = w.jargon(doc)
-    elif do == "decompose":
-        new = w.decompose(doc, target, a.get("size", ""))
-    elif do == "bridge":
-        topics = [t for t in re.split(r"\s*[;\n]\s*", a.get("request", "")) if t] or [p["topic"] for p in readiness(cid) if not p["covered"]]
-        if not topics:
-            raise DeskError("You already know what this course needs.")
-        new = _w.bridge(doc, topics)
-    elif do == "next":
-        new = _w.sequel(doc)
-    else:
-        raise DeskError(f"The desk cannot do \"{do}\".")
-    if do != "jargon" and _row(new["course_id"]):
+    said, new = w.serve(doc, a, lambda: known_topics(doc["course_id"]))
+    if new is None:
+        return said
+    if a["do"] != "jargon" and _row(new["course_id"]):
         return f"{new['course_id']}: this course exists already"
-    new.update(auto=do == "bridge", fill=None)
-    if not new.get("subject"):
-        new["subject"] = doc.get("subject", "")
     save(new)
     if new["status"] != "complete":
         start(new["course_id"])
-    return f"{new['course_id']}: {new.get('title') or new['form']['topic']}"
+    return said
 
 
 def _render_lane(me: _Lane) -> str:

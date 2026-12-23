@@ -5,11 +5,12 @@
     audit.py     does it really teach: every problem found, where it is, and which step repairs it
     writing.py   the steps: plan form -> syllabus -> lectures -> practice -> exams -> project -> textbook -> checks,
                  and changes to a finished course: expand, terminology course, prerequisites, a module as its own course
+    marking.py   how handed-in work is marked: exactly where that is possible, by a model where it has to be read
     reader.py    a course, a syllabus or any JSON as a page people can read
 
 It uses only Python's own library and knows nothing of the database, the pages or the model behind it, so the app and
 AIOS IO Seed's Professor both use this same code: a course is the same course wherever it is written.
 """
-from . import audit, load, reader, schemas, writing  # noqa: F401
+from . import audit, load, marking, reader, schemas, writing  # noqa: F401
 
 VERSION = 1

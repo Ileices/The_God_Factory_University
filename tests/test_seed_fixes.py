@@ -187,9 +187,9 @@ def test_json_repair_survives_ellipsis_from_example_prompts():
 
 
 def test_quiz_answers_match_by_letter_or_text():
-    from core.grading import _same_answer
-    assert _same_answer("B", "4", ["A) 3", "B) 4"]) and _same_answer("4", "B", ["A) 3", "B) 4"])
-    assert not _same_answer("", "B", ["A) 3", "B) 4"]) and not _same_answer("A", "B", ["A) 3", "B) 4"])
+    from academics.marking import same_answer
+    assert same_answer("B", "4", ["A) 3", "B) 4"]) and same_answer("4", "B", ["A) 3", "B) 4"])
+    assert not same_answer("", "B", ["A) 3", "B) 4"]) and not same_answer("A", "B", ["A) 3", "B) 4"])
 
 
 # ---------------------------------------------------------------- student services and video (2026-12-22)

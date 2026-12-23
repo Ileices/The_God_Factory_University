@@ -184,6 +184,8 @@ def test_syllabus_and_pages_can_be_read(written):
         assert p["html"] and "<b>x</b>" not in p["html"]
     assert "correct_answer" not in reader.page(writing.to_campus(c))["html"]
     assert len(reader.textbook(c)) > 20000
+    book = reader.textbook_html(c)  # a page, not Markdown in a file called .html
+    assert book.startswith("<!DOCTYPE html>") and "\n## " not in book and book.count('href="#c') == len(c["modules"]) + len(writing.lectures(c)) + 2 == book.count(' id="c')
 
 
 @pytest.mark.parametrize("bad", ["[image of Ethernet frame with labeled fields]", "diagram of a router", "structure of an atom"])
