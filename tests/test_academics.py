@@ -76,6 +76,30 @@ def test_faults_are_asked_for_again_and_a_dead_step_does_not_end_the_course():
     assert c["trouble"] == [f"practice:{c['modules'][0]['lectures'][0]['lecture_id']}"] and c["status"] == "writing" and c["modules"][0]["lectures"][0]["text"]
 
 
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_a_module_close_to_an_earlier_one_does_not_end_the_course(stubborn):
+    """The model proposes the lectures of an earlier module again. It is told which titles are taken; if it repeats them all the same, the module's name tells them apart."""
+    w, c, fake, _saved = make("short")
+    plain, asked = fake.json, []
+
+    def json_(system, user, schema, purpose, max_tokens):
+        r = plain(system, user, schema, purpose, max_tokens)
+        if purpose == "plan":
+            asked.append(user)
+            if stubborn or "cannot be used again" not in user:
+                for i, x in enumerate(r["lectures"]):
+                    x["title"] = f"The same lecture {i}"
+        return r
+    w._ask_json = json_
+    w.write(c, workers=1)
+    titles = [x["title"] for x in writing.lectures(c)]
+    assert c["status"] == "planning" and not c["trouble"] and len(c["modules"]) >= 2 and all(m["lectures"] for m in c["modules"])
+    assert len(titles) == len(set(titles))
+    told = [q for q in asked if "cannot be used again" in q]
+    assert told and "The same lecture 0" in told[0]
+    assert stubborn == any(t.startswith(c["modules"][1]["title"] + ": ") for t in titles)
+
+
 def test_expand_adds_and_keeps_what_is_there(course):
     w, c = course
     lec = c["modules"][0]["lectures"][0]

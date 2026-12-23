@@ -417,13 +417,30 @@ class Writer:
         q = (f"{self._about(course, module=m)}\n\nALL MODULES:\n{others}{have}\n\nPlan exactly {n} {'more ' if have else ''}lecture{'s' if n > 1 else ''} for the module \"{m['title']}\". One lecture is one idea "
              f"that takes about {course['load']['lecture']['class_min']} minutes with its exercises. {whole}No lecture may repeat another module. An objective names what the student does and with what, so that it can be tested."
              + (f"\nThe student asked for: {m['request']}" if m.get("request") else "") + self._sources(course, m["title"] + " " + m.get("goal", "")))
-        taken = {re.sub(r"\W+", " ", x["title"].lower()).strip() for x in lectures(course)}
-        got = 0
-        for x in self.ask_json(TEACHER, q, schemas.module_plan(n), "plan", 400 + 260 * n).get("lectures") or []:
-            key = re.sub(r"\W+", " ", str((x or {}).get("title") or "").lower()).strip() if isinstance(x, dict) else ""
-            if key and key not in taken and got < n:
-                taken.add(key)
-                _add_lecture(m, x)
+        def key(title: object) -> str:
+            return re.sub(r"\W+", " ", str(title or "").lower()).strip()
+        taken = {key(x["title"]) for x in lectures(course)}
+        got, again = 0, []
+        for refused in (False, True):  # a module close to an earlier one gets that one's lectures again: say so once, then tell them apart by name
+            if refused:
+                q += "\n\nThe course already has lectures with these titles, so they cannot be used again: " + "; ".join(str(x["title"]) for x in again) + (
+                    f". Plan what the module \"{m['title']}\" adds to them: the next step, another method, or a use of its own.")
+            again = []
+            for x in self.ask_json(TEACHER, q, schemas.module_plan(n), "plan", 400 + 260 * n).get("lectures") or []:
+                k = key(x.get("title")) if isinstance(x, dict) else ""
+                if k and k not in taken and got < n:
+                    taken.add(k)
+                    _add_lecture(m, x)
+                    got += 1
+                elif k:
+                    again.append(x)
+            if got or not again:
+                break
+        for x in again if not got else []:
+            title = f"{m['title']}: {str(x['title']).strip()}"
+            if key(title) not in taken and got < n:
+                taken.add(key(title))
+                _add_lecture(m, {**x, "title": title})
                 got += 1
         if not got:
             raise ValueError("no new lecture was planned")
