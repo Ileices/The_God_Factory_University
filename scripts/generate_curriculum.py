@@ -363,10 +363,8 @@ def main():
     parser.add_argument("--import-db", action="store_true", help="Import generated courses into database")
     parser.add_argument("--dry-run", action="store_true", help="Validate only, no DB write")
     parser.add_argument("--list-levels", action="store_true", help="List available levels")
-    parser.add_argument("--decompose", help="Decompose an existing course into sub-courses (course_id)")
-    parser.add_argument("--depth", type=int, default=None, help="Target decomposition depth")
-    parser.add_argument("--pacing", choices=["fast", "standard", "slow"], default=None,
-                        help="Pacing for generated sub-courses")
+    parser.add_argument("--decompose", help="Make every module of a course (course_id) a deeper course of its own")
+    parser.add_argument("--size", default="half", help="Size of each new course: mini, short, half, full, double")
     args = parser.parse_args()
 
     if args.list_levels:
@@ -376,24 +374,10 @@ def main():
         return
 
     if args.decompose:
-        from llm.professor import Professor
-        prof = Professor(session_id="curriculum_gen")
-        print(f"Decomposing course: {args.decompose}")
-        resp = prof.decompose_course(
-            args.decompose,
-            depth=args.depth,
-            pacing=args.pacing,
-            progress_callback=lambda msg: print(f"  {msg}"),
-        )
-        if resp.warnings:
-            for w in resp.warnings:
-                print(f"  Warning: {w}")
-        if resp.parsed_json:
-            print(f"  Created {resp.parsed_json.get('sub_courses_created', 0)} sub-courses")
-            for sid in resp.parsed_json.get("sub_course_ids", []):
-                print(f"    - {sid}")
-        else:
-            print("  Decomposition failed.")
+        from core import course_desk as desk
+        for m in desk.get(args.decompose)["modules"]:
+            print(desk.ask(args.decompose, "decompose", m["module_id"], size=args.size)["text"])
+        print("The new courses are being planned. Their syllabi wait for approval in the Course Studio.")
         return
 
     # Generate

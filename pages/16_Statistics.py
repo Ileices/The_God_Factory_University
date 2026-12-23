@@ -41,7 +41,7 @@ with c2:
 with c3:
     stat_card("Assignments", str(len(submitted)), colour="#00d4ff")
 with c4:
-    stat_card("GPA", f"{gpa:.2f}", colour="#c060ff")
+    stat_card("Grade average", f"{gpa:.2f}" if graded else "none yet", colour="#c060ff")
 
 c5, c6, c7, c8 = st.columns(4)
 with c5:

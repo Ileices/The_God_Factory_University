@@ -6,11 +6,13 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
+from core.paths import DATA
+
 from core.database import get_setting
 from media.diffusion.provider_base import ImageProvider
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
-_OUTPUT_DIR = _ROOT / "data" / "diffusion_output"
+_OUTPUT_DIR = DATA / "diffusion_output"
 GH_MODELS_URL = "https://models.inference.ai.azure.com"
 
 

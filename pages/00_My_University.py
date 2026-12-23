@@ -1,12 +1,5 @@
-"""
-My University: everything a student looks for, in one place.
+"""Home: go on studying, what is due, how far each course and degree is, flashcards."""
 
-Your courses (with progress), every assignment and test (open, waiting for grading, graded) and where to take it,
-your credits and what each degree still needs, your textbooks, which model the Professor uses, and the built-in
-course library (82 ready-made courses that were never offered in the app).
-"""
-
-import json
 import sys
 from pathlib import Path
 
@@ -15,180 +8,126 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.database import (  # noqa: E402
-    bulk_import_json, compute_gpa, get_academic_progress_summary, get_all_courses, get_assignments,
-    get_course_completion_audit, get_lectures, get_modules, get_progress, get_setting,
-)
-from core.student_services import degree_progress, due_cards, review_card, study_plan, upcoming  # noqa: E402
+from core import course_desk as desk  # noqa: E402
+from core.database import compute_gpa, get_academic_progress_summary, get_all_courses, get_assignments, get_course_completion_audit, get_lectures, get_modules, get_progress  # noqa: E402
+from core.student_services import course_missing, degree_progress, due_cards, review_card, study_plan, upcoming  # noqa: E402
 from core.university import generate_flashcards_from_lecture  # noqa: E402
-from ui.theme import gf_header, inject_theme, section_divider, stat_card  # noqa: E402
+from ui.course_views import builtin_library, course_names, following, go_study, next_lecture, work_state  # noqa: E402
+from ui.theme import gf_header, help_button, inject_theme, stat_card  # noqa: E402
 
 inject_theme()
-gf_header("My University", "Your courses, work, credits and textbooks, all in one place.")
+gf_header("My University", "Go on where you stopped, and see what is left.")
+help_button("my-university")
+if st.session_state.get("home_said"):
+    st.success(st.session_state.pop("home_said"))
 
 courses = get_all_courses()
+titles = course_names(courses)
 
-# ─── Where things are ─────────────────────────────────────────────────────────
-st.markdown(
-    "**Where to go:** study a lecture and hand in work in **Lecture Studio** · ask questions in **Professor AI** · "
-    "your transcript in **Grades** · pick the AI model in **LLM Setup** · make new courses in **Library** "
-    "(or ask Seed's Professor AI in the Seed chat)."
-)
+if not courses:
+    st.info("Nothing to study yet. Plan a course of your own, or take ready-made ones.")
+    if st.button("Plan my first course", type="primary"):
+        st.switch_page("pages/22_Course_Studio.py")
+    builtin_library()
+else:
+    nxt = next_lecture(courses)
+    if nxt:
+        with st.container(border=True):
+            a, b = st.columns([4, 1], vertical_alignment="center")
+            a.markdown(f"**{nxt['title']}**  \n{titles[nxt['course_id']]}")
+            if b.button("Continue" if nxt["started"] else "Start", type="primary", use_container_width=True):
+                go_study(nxt["course_id"], nxt["id"])
 
-# ─── Numbers that matter ──────────────────────────────────────────────────────
+being_made = [c for c in desk.courses() if c["working"] or c["needs_approval"]]
+for c in being_made[:4]:
+    with st.container(border=True):
+        a, b = st.columns([4, 1], vertical_alignment="center")
+        a.markdown(f"**{c['title']}** " + ("is planned. Read its syllabus and approve it." if c["needs_approval"] and not c["working"] else "is being made."))
+        if b.button("Open", key=f"open_{c['course_id']}", use_container_width=True):
+            st.session_state["studio_course"] = c["course_id"]
+            st.switch_page("pages/22_Course_Studio.py")
+        following(c["course_id"], controls=False)
+
+if not courses:
+    st.stop()
+
 summary = get_academic_progress_summary()
 gpa, graded = compute_gpa()
-c1, c2, c3, c4 = st.columns(4)
-with c1:
-    stat_card("Courses", str(len(courses)), colour="#00d4ff")
-with c2:
-    stat_card("Official credits", f"{summary.get('official_credits', 0):g}", colour="#40dc80")
-with c3:
-    stat_card("GPA", f"{gpa:.2f}" if graded else "-", colour="#ffd700")
-with c4:
-    stat_card("Study hours", f"{summary.get('hours_logged', 0):g}", colour="#c080ff")
+for col, (name, value, colour) in zip(st.columns(4), (("Courses", str(len(courses)), "#00d4ff"), ("Credits earned", f"{summary.get('official_credits', 0):g}", "#40dc80"),
+                                                      ("GPA", f"{gpa:.2f}" if graded else "none yet", "#ffd700"), ("Hours studied", f"{summary.get('hours_logged', 0):g}", "#c080ff"))):
+    with col:
+        stat_card(name, value, colour=colour)
 
-# ─── My courses ───────────────────────────────────────────────────────────────
-section_divider("My Courses")
-if not courses:
-    st.info("No courses yet. Import the built-in library below, or ask the Professor (Seed chat or Professor AI) to "
-            "write one for you.")
-for c in courses:
-    audit = get_course_completion_audit(c["id"])
-    label = (f"{c['title']}  ·  {audit.get('completed_lectures', 0)}/{audit.get('total_lectures', 0)} lectures  ·  "
-             f"{audit.get('submitted_assignments', 0)}/{audit.get('total_assignments', 0)} assignments  ·  "
-             f"{'COMPLETE: ' + str(audit.get('official_credits', 0)) + ' credits' if audit.get('verified_complete') else str(c.get('credits') or 0) + ' credits when complete'}")
-    with st.expander(label):
-        for m in get_modules(c["id"]):
-            st.markdown(f"**{m['title']}**")
-            for lec in get_lectures(m["id"]):
-                status = (get_progress(lec["id"]) or {}).get("status", "not_started")
-                mark = {"completed": "✅", "in_progress": "▶️"}.get(status, "⬜")
-                st.markdown(f"{mark} {lec['title']}")
-        missing = []
-        if audit.get("total_assignments", 0) == 0:
-            missing.append("this course has no assignments or tests yet, so it cannot earn credit: ask the Professor to make them")
-        if audit.get("failed_exams"):
-            missing.append("an exam or final is below 70%: retake it to earn the credits")
-        if audit.get("total_lectures") and audit.get("completed_lectures", 0) < audit.get("total_lectures", 0):
-            missing.append("finish every lecture (Lecture Studio > Mark as Completed)")
-        if missing:
-            st.caption("To earn this course's credits: " + "; ".join(missing))
-        tb = None
-        try:
-            data = json.loads(c.get("data") or "{}")
-            tb = data.get("textbook_file") or data.get("seed_textbook")
-        except (TypeError, ValueError):
-            pass
-        if tb and Path(tb).is_file():
-            st.download_button("Download the textbook", Path(tb).read_bytes(), file_name=Path(tb).name, key=f"tb_{c['id']}")
+tab_work, tab_courses, tab_cards, tab_plan, tab_degree = st.tabs(["To hand in", "My courses", "Flashcards", "Study plan", "Degree"])
 
-# ─── Assignments & tests ──────────────────────────────────────────────────────
-section_divider("Assignments & Tests")
-rows = get_assignments(None)
-course_titles = {c["id"]: c["title"] for c in courses}
-
-
-def _state(a: dict) -> str:
-    data = a.get("data") or {}
-    if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except ValueError:
-            data = {}
-    if a.get("score") is not None:
-        pct = 100.0 * float(a["score"]) / float(a.get("max_score") or 100)
-        return f"graded {pct:.0f}%"
-    if a.get("submitted_at") or data.get("grading_status") == "pending_review":
-        return "waiting for grading (Professor AI > Grade, or 'Grade all pending')"
-    return "open"
-
-
-if not rows:
-    st.info("No assignments yet.")
-else:
-    tabs = st.tabs(["Open", "Waiting for grading", "Graded"])
-    groups = {"Open": [], "Waiting for grading": [], "Graded": []}
-    for a in rows:
-        s = _state(a)
-        key = "Graded" if s.startswith("graded") else "Open" if s == "open" else "Waiting for grading"
-        groups[key].append((a, s))
-    for tab, name in zip(tabs, groups):
-        with tab:
-            if not groups[name]:
-                st.caption("Nothing here.")
-            for a, s in groups[name]:
-                st.markdown(f"**{a['title']}** ({a.get('type', 'assignment')}) · {course_titles.get(a.get('course_id'), a.get('course_id'))} · {s}")
-            if name == "Open" and groups[name]:
-                st.caption("Take them in Lecture Studio: choose the course and the lecture; course-level work (finals, "
-                           "projects) shows under every lecture of that course.")
-
-# ─── Degrees ──────────────────────────────────────────────────────────────────
-section_divider("Progress toward a degree")
-for d in degree_progress()["degrees"]:
-    st.markdown(f"**{d['degree']}**: " + ("✅ requirements met" if d["earned"] else "still needs " + ", ".join(
-        f"{m['what']} ({m['have']:g} of {m['need']:g})" for m in d["missing"])))
-st.caption("Study hours come from the time you spend on lectures (counted when you mark one completed, or study with the Professor).")
-
-# ─── Plan and flashcards ──────────────────────────────────────────────────────
-section_divider("Your study plan")
-soon = upcoming(14)
-for e in soon:
-    st.markdown(f"{'🔴 late' if e['late'] else '📅 ' + e['by']} · {e['do']} · {course_titles.get(e['course_id'], '')}")
-if courses:
-    p1, p2, p3 = st.columns([3, 1, 1])
-    pick = p1.selectbox("Plan a course", [c["id"] for c in courses], format_func=lambda i: course_titles[i])
-    hours = p2.number_input("Hours a week", 1, 60, 5)
-    if p3.button("Make the plan", use_container_width=True):
-        plan = study_plan(pick, hours)
-        st.session_state["plan_msg"] = (f"{len(plan['steps'])} steps, {plan['total_hours']} hours in all, finished by {plan['finish']}."
-                                        if plan.get("steps") else "Nothing is left to do in that course.")
+with tab_work:
+    groups: dict[str, list] = {"open": [], "waiting": [], "graded": []}
+    for a in get_assignments(None):
+        groups[work_state(a)[0]].append(a)
+    show = st.radio("Show", ["open", "waiting", "graded"], horizontal=True, label_visibility="collapsed",
+                    format_func=lambda k: {"open": f"Open ({len(groups['open'])})", "waiting": f"Waiting for a grade ({len(groups['waiting'])})", "graded": f"Graded ({len(groups['graded'])})"}[k])
+    if show == "waiting" and groups["waiting"] and st.button("Grade them now", type="primary"):
+        from core.grading import grade_pending
+        with st.spinner("The Professor is grading..."):
+            done = grade_pending()
+        bad = [g for g in done if not g.get("ok")]
+        st.session_state["home_said"] = f"{len(done) - len(bad)} graded." + (f" {len(bad)} could not be graded: {bad[0].get('error')}" if bad else "")
         st.rerun()
-if st.session_state.get("plan_msg"):
-    st.success(st.session_state.pop("plan_msg"))
+    for a in groups[show][:60]:
+        x, y = st.columns([5, 1], vertical_alignment="center")
+        x.markdown(f"**{a['title']}** · {titles.get(a.get('course_id'), '')}" + (f" · {work_state(a)[1]}" if show != "open" else ""))
+        if y.button("Open", key=f"work_{a['id']}", use_container_width=True):
+            go_study(a["course_id"], a.get("lecture_id"))
+    if not groups[show]:
+        st.caption("Nothing here.")
 
-section_divider("Flashcards")
-deck = due_cards("", 1)
-st.caption(f"{deck['due']} due now, {deck['total']} in all. Cards come from your lectures' key terms and from test questions you missed.")
-if courses and st.button("Make cards from all my lectures"):
-    st.session_state["card_msg"] = f"{sum(len(generate_flashcards_from_lecture(l['id'])) for c in courses for m in get_modules(c['id']) for l in get_lectures(m['id']))} new cards."
-    st.rerun()
-if st.session_state.get("card_msg"):
-    st.success(st.session_state.pop("card_msg"))
-for card in deck["cards"]:
-    st.markdown(f"#### {card['front']}")
-    if st.toggle("Show the answer", key=f"show_{card['id']}"):
-        st.markdown(card["back"])
-        for col, (word, label) in zip(st.columns(4), (("no", "Forgot"), ("hard", "Hard"), ("good", "Good"), ("easy", "Easy"))):
-            if col.button(label, key=f"r_{card['id']}_{word}", use_container_width=True):
-                review_card(card["id"], word)
-                st.rerun()
+with tab_courses:
+    find = st.text_input("Find a course", placeholder="title or subject", label_visibility="collapsed") if len(courses) > 12 else ""
+    hits = [c for c in courses if find.lower() in f"{c['title']} {c.get('description') or ''}".lower()]
+    for c in hits[:40]:
+        audit = get_course_completion_audit(c["id"])
+        n, have = audit.get("total_lectures", 0), audit.get("completed_lectures", 0)
+        with st.container(border=True):
+            a, b = st.columns([5, 1], vertical_alignment="center")
+            a.markdown(f"**{c['title']}**  \n" + (f"Finished: {audit.get('official_credits', 0):g} credits earned" if audit.get("verified_complete") else
+                       f"{have} of {n} lectures, {audit.get('submitted_assignments', 0)} of {audit.get('total_assignments', 0)} pieces of work, {c.get('credits') or 0:g} credits when complete"))
+            if b.button("Study", key=f"study_{c['id']}", use_container_width=True):
+                go_study(c["id"])
+            left = course_missing(audit)
+            if have and left:
+                a.caption("Still needed for the credits: " + "; ".join(left))
+    if len(hits) > 40:
+        st.caption(f"and {len(hits) - 40} more: type a part of the title")
 
-# ─── The Professor's model ────────────────────────────────────────────────────
-section_divider("The Professor's AI model")
-st.markdown(f"Provider **{get_setting('llm_provider', 'ollama')}**, model **{get_setting('llm_model', '?')}**, at "
-            f"**{get_setting('llm_base_url', '') or 'this computer'}**. Change it in **LLM Setup** (a stronger "
-            "computer of your network can serve it: enter its address there).")
+with tab_cards:
+    deck = due_cards("", 1)
+    st.caption(f"{deck['due']} due now, {deck['total']} in all. They come from the terms of your lectures and from questions you got wrong.")
+    for card in deck["cards"]:
+        st.markdown(f"#### {card['front']}")
+        if st.toggle("Show the answer", key=f"show_{card['id']}"):
+            st.markdown(card["back"])
+            for col, (word, label) in zip(st.columns(4), (("no", "Forgot"), ("hard", "Hard"), ("good", "Good"), ("easy", "Easy"))):
+                if col.button(label, key=f"r_{card['id']}_{word}", use_container_width=True):
+                    review_card(card["id"], word)
+                    st.rerun()
+    if st.button("Make cards from the lectures I have studied"):
+        seen = [x["id"] for c in courses for m in get_modules(c["id"]) for x in get_lectures(m["id"]) if (get_progress(x["id"]) or {}).get("status") in ("completed", "in_progress")]
+        n = sum(len(generate_flashcards_from_lecture(i)) for i in seen)
+        st.session_state["home_said"] = f"{n} new cards." if seen else "You have not studied a lecture yet."
+        st.rerun()
 
-# ─── Built-in course library ──────────────────────────────────────────────────
-section_divider("Built-in course library")
-lib = ROOT / "data" / "curriculum"
-files = sorted(lib.glob("*/*.json")) if lib.is_dir() else []
-have = {c["id"] for c in courses}
-fresh = []
-for f in files:
-    try:
-        cid = json.loads(f.read_text(encoding="utf-8")).get("course_id")
-    except (OSError, ValueError):
-        continue
-    if cid and cid not in have:
-        fresh.append(f)
-st.markdown(f"{len(files)} ready-made courses ship with the University (levels 1-12); {len(fresh)} are not in your "
-            "library yet.")
-if fresh and st.button(f"Add the {len(fresh)} built-in courses to my library", use_container_width=True):
-    added, errs = 0, []
-    for f in fresh:
-        n, e = bulk_import_json(f.read_text(encoding="utf-8"))
-        added += n
-        errs += e[:1]
-    st.success(f"Added {added} courses." + (f" Problems: {errs[:3]}" if errs else ""))
+with tab_plan:
+    for e in upcoming(14):
+        st.markdown(f"{'🔴 late' if e['late'] else '📅 ' + e['by']} · {e['do']} · {titles.get(e['course_id'], '')}")
+    a, b, c = st.columns([3, 1, 1], vertical_alignment="bottom")
+    pick = a.selectbox("Give a course dates", list(titles), format_func=titles.get)
+    hours = b.number_input("Hours a week", 1, 60, 5)
+    if c.button("Make the plan", use_container_width=True):
+        plan = study_plan(pick, hours)
+        st.session_state["home_said"] = (f"{len(plan['steps'])} steps, {plan['total_hours']} hours in all, finished by {plan['finish']}." if plan.get("steps") else "Nothing is left to do in that course.")
+        st.rerun()
+
+with tab_degree:
+    for d in degree_progress()["degrees"]:
+        st.markdown(f"**{d['degree']}**: " + ("✅ requirements met" if d["earned"] else "still needs " + ", ".join(f"{m['what']} ({m['have']:g} of {m['need']:g})" for m in d["missing"])))
+    st.caption("These degrees belong to this University and are not accredited. The hours are the ones you really spent.")

@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.database import get_active_quests, seed_weekly_quests, get_total_xp, get_level
-from core.ui_mode import require_ui_mode
 from ui.theme import (
     inject_theme, gf_header, section_divider,
     stat_card, xp_bar, level_badge, help_button, play_sfx,

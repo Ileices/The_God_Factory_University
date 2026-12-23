@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# ── The God Factory University: Start (macOS / Linux) ──────────────────────────────
-set -e
-cd "$(dirname "$0")"
-
-if [ ! -d ".venv" ]; then
-    echo "[START] Environment missing. Running setup first..."
-    bash setup.sh
+# Opens the University (macOS, Linux); sets up what is missing first.
+cd "$(dirname "$0")" || exit 1
+PY=""
+for c in python3 python python3.11 python3.12 python3.13 python3.10 python3.14 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+    if "$c" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then PY="$c"; break; fi
+done
+code=3
+if [ -n "$PY" ]; then "$PY" scripts/python_env.py start; code=$?; fi
+if [ "$code" -eq 3 ]; then
+    echo "The University needs Python 3.10 to 3.14:"
+    echo "  macOS:  brew install python@3.11"
+    echo "  Ubuntu: sudo apt install python3 python3-venv"
+    echo "  Fedora: sudo dnf install python3"
 fi
-
-source .venv/bin/activate
-
-python -c "from core.database import init_db; init_db()" 2>/dev/null || true
-
-echo "[START] Launching The God Factory University..."
-streamlit run app.py --server.headless false
+exit "$code"

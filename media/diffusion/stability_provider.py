@@ -6,11 +6,13 @@ import json
 import urllib.request
 from pathlib import Path
 
+from core.paths import DATA
+
 from core.database import get_setting
 from media.diffusion.provider_base import ImageProvider
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
-_OUTPUT_DIR = _ROOT / "data" / "diffusion_output"
+_OUTPUT_DIR = DATA / "diffusion_output"
 
 STABILITY_URL = "https://api.stability.ai/v2beta/stable-image/generate/sd3-turbo"
 

@@ -135,7 +135,7 @@ h4, h5, h6 { color: var(--secondary) !important; font-weight: 500 !important; }
 [data-testid="stMetricDelta"] { color: var(--secondary) !important; }
 
 /* ── Buttons ──────────────────────────────────────────────────────────── */
-div.stButton > button {
+div.stButton > button:not([kind="primary"]) {
     background: var(--card) !important;
     color: var(--foreground) !important;
     border: 1px solid var(--border) !important;
@@ -146,25 +146,26 @@ div.stButton > button {
     padding: 8px 16px !important;
     transition: all 0.15s ease !important;
 }
-div.stButton > button:hover {
+div.stButton > button:not([kind="primary"]):hover {
     background: var(--card-hover) !important;
     border-color: var(--border-accent) !important;
     color: var(--foreground) !important;
     box-shadow: 0 1px 3px rgba(0,0,0,0.4) !important;
 }
-div.stButton > button:active {
+div.stButton > button:not([kind="primary"]):active {
     background: var(--border) !important;
 }
 
-/* ── Progress bars ────────────────────────────────────────────────────── */
-[data-testid="stProgress"] > div > div {
-    background: linear-gradient(90deg, var(--primary), var(--secondary)) !important;
-    border-radius: 9999px !important;
-}
-[data-testid="stProgress"] {
-    background: var(--border) !important;
-    border-radius: 9999px !important;
-}
+/* the one button a page is about */
+button[kind="primary"], button[kind="primaryFormSubmit"] { background: var(--primary) !important; border-color: var(--primary) !important; color: #06222b !important; }
+button[kind="primary"] p, button[kind="primaryFormSubmit"] p { color: #06222b !important; font-weight: 600 !important; }
+button[kind="primary"]:hover, button[kind="primaryFormSubmit"]:hover { filter: brightness(1.12); }
+button:disabled { opacity: 0.45 !important; filter: none !important; cursor: not-allowed !important; }
+
+/* ── Headings inside texts (lectures, syllabi) ────────────────────────── */
+[data-testid="stMarkdownContainer"] h1 { font-size: 1.6rem !important; padding: 1rem 0 0.4rem !important; }
+[data-testid="stMarkdownContainer"] h2 { font-size: 1.3rem !important; padding: 1rem 0 0.4rem !important; }
+[data-testid="stMarkdownContainer"] h3 { font-size: 1.1rem !important; padding: 0.8rem 0 0.3rem !important; }
 
 /* ── Inputs ───────────────────────────────────────────────────────────── */
 input, textarea, [data-testid="stTextInput"] input {
@@ -407,8 +408,8 @@ def achievement_card(title_or_dict, description: str = "", category: str = "", u
         xp_reward = 0
     border = "#ffd700" if unlocked else "#27272a"
     dot_col = "#ffd700" if unlocked else "#3f3f46"
-    text_col = "#fafafa" if unlocked else "#52525b"
-    desc_col = "#a1a1aa" if unlocked else "#3f3f46"
+    text_col = "#fafafa" if unlocked else "#a1a1aa"
+    desc_col = "#a1a1aa" if unlocked else "#8b8b95"
     cat_str = (
         f"<span style='color:#71717a;font-size:0.65rem;font-weight:600;"
         f"text-transform:uppercase;letter-spacing:0.08em;'>{category}</span>"
@@ -440,31 +441,6 @@ def progress_badge(status: str) -> str:
     }
     badge, _ = mapping.get(status, mapping["not_started"])
     return badge
-
-
-def deadline_pill(seconds_remaining: float) -> str:
-    if seconds_remaining < 0:
-        return "<span style='background:#7f1d1d;color:#ef4444;border-radius:9999px;padding:2px 10px;font-size:0.7rem;font-weight:600;'>Overdue</span>"
-    if seconds_remaining < 3600:
-        return f"<span style='background:#7f1d1d;color:#f87171;border-radius:9999px;padding:2px 10px;font-size:0.7rem;font-weight:600;'>{int(seconds_remaining//60)}m left</span>"
-    if seconds_remaining < 86400:
-        return f"<span style='background:#78350f;color:#fbbf24;border-radius:9999px;padding:2px 10px;font-size:0.7rem;font-weight:600;'>{int(seconds_remaining//3600)}h left</span>"
-    return f"<span style='background:#14532d;color:#4ade80;border-radius:9999px;padding:2px 10px;font-size:0.7rem;font-weight:600;'>{int(seconds_remaining//86400)}d left</span>"
-
-
-def render_gpa_display(gpa: float) -> None:
-    colour = "#22c55e" if gpa >= 3.5 else "#fbbf24" if gpa >= 2.5 else "#ef4444"
-    label = "Summa Cum Laude" if gpa >= 3.9 else "Magna Cum Laude" if gpa >= 3.7 else \
-            "Cum Laude" if gpa >= 3.5 else "Dean's List" if gpa >= 3.0 else \
-            "Good Standing" if gpa >= 2.0 else "Academic Probation"
-    st.markdown(
-        f"<div style='display:flex;align-items:baseline;gap:12px;'>"
-        f"<span style='color:{colour};font-size:2.5rem;font-weight:700;"
-        f"letter-spacing:-0.025em;'>{gpa:.2f}</span>"
-        f"<span style='color:#a1a1aa;font-size:0.875rem;font-weight:500;'>{label}</span>"
-        f"</div>",
-        unsafe_allow_html=True,
-    )
 
 
 # ─── Procedural SFX (autoplay via HTML) ──────────────────────────────────────
@@ -509,45 +485,13 @@ def completion_burst(message: str = "QUEST COMPLETE") -> None:
 
 # ─── Degree tier display ─────────────────────────────────────────────────────
 
-DEGREE_SIGILS = {
-    "Certificate": "◇",
-    "Associate":   "◆",
-    "Bachelor":    "★",
-    "Master":      "✦",
-    "Doctorate":   "⊕",
-}
-
-def degree_display(eligible: list[str]) -> None:
-    if not eligible:
-        st.markdown(
-            "<p style='color:#52525b;font-size:0.875rem;'>No degree eligibility yet. Keep studying.</p>",
-            unsafe_allow_html=True,
-        )
-        return
-    top = eligible[-1]
-    sigil = DEGREE_SIGILS.get(top, "◇")
-    html = (
-        f"<div style='text-align:center;padding:20px;background:#18181b;"
-        f"border:1px solid #ffd700;border-radius:0.5rem;'>"
-        f"<div style='color:#ffd700;font-size:2rem;margin-bottom:4px;'>{sigil}</div>"
-        f"<div style='color:#ffd700;font-size:1rem;font-weight:600;"
-        f"letter-spacing:0.05em;text-transform:uppercase;'>{top}</div>"
-        f"</div>"
-    )
-    st.markdown(html, unsafe_allow_html=True)
-
 
 # ─── Help button ──────────────────────────────────────────────────────────────
 
-def help_button(topic_key: str, label: str = "?") -> None:
-    """Render a small inline help link that navigates to the Help page at the given anchor."""
-    url = f"/Help?topic={topic_key}"
-    html = (
-        f"<a href='{url}' target='_self' "
-        f"style='display:inline-flex;align-items:center;justify-content:center;"
-        f"width:18px;height:18px;background:#18181b;border:1px solid #27272a;"
-        f"border-radius:9999px;color:#a1a1aa;font-size:0.65rem;font-weight:600;"
-        f"text-decoration:none;margin-left:6px;vertical-align:middle;'"
-        f" title='Help: {topic_key}'>{label}</a>"
-    )
-    st.markdown(html, unsafe_allow_html=True)
+def help_button(topic_key: str, label: str = "Help") -> None:
+    """A small button that opens the help text in place."""
+    from core.help_registry import get_help
+    entry = get_help(topic_key)
+    if entry:
+        with st.popover(label, icon=":material/help:"):
+            st.markdown(f"**{entry['title']}**\n\n{entry['text']}")

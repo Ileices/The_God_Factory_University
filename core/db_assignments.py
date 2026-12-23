@@ -42,7 +42,8 @@ def save_assignment(assignment: dict, tx_func) -> None:
             "term_id": assignment.get("term_id"),
         }
         if "ai_policy" in cols and assignment.get("ai_policy"):
-            row["ai_policy"] = assignment["ai_policy"]
+            policy = assignment["ai_policy"]
+            row["ai_policy"] = policy if isinstance(policy, str) else json.dumps(policy)
         names = list(row)
         updates = ",".join(f"{c}=excluded.{c}" for c in names if c != "id")
         con.execute(

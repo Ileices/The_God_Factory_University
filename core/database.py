@@ -19,6 +19,7 @@ Sub-modules (DEVELOPMENT.md Rule 5):
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -148,7 +149,10 @@ from core.paths import DB_PATH  # noqa: E402  (GFU_HOME moves it; tests replace 
 
 def _conn() -> sqlite3.Connection:
     con = connect_database(DB_PATH, check_same_thread=False)
-    con.execute("PRAGMA journal_mode=WAL")
+    try:
+        con.execute(f"PRAGMA journal_mode={'MEMORY' if os.environ.get('GFU_THROWAWAY') else 'WAL'}")
+    except sqlite3.OperationalError:  # two programs opening a new database at once: the other one is setting it
+        pass
     con.execute("PRAGMA foreign_keys=ON")
     con.row_factory = sqlite3.Row
     return con
@@ -237,6 +241,20 @@ def init_db() -> None:
             term_id      TEXT,
             late_penalty REAL DEFAULT 0.0,
             ai_policy    TEXT
+        );
+
+        -- the course desk (core/course_desk.py): documents, what was asked for, and who is working on it
+        CREATE TABLE IF NOT EXISTS course_docs (
+            course_id TEXT PRIMARY KEY, title TEXT, subject TEXT, kind TEXT, parent_id TEXT, status TEXT,
+            doc TEXT NOT NULL, published TEXT, score INTEGER, created REAL, updated REAL
+        );
+        CREATE TABLE IF NOT EXISTS course_asks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT NOT NULL, course_id TEXT NOT NULL, ask TEXT NOT NULL,
+            state TEXT DEFAULT 'waiting', result TEXT, created REAL, done REAL
+        );
+        CREATE TABLE IF NOT EXISTS course_work (
+            lane TEXT PRIMARY KEY, pid INTEGER, state TEXT, step TEXT, note TEXT, part REAL, beat REAL,
+            started REAL, stop INTEGER DEFAULT 0, error TEXT
         );
 
         CREATE TABLE IF NOT EXISTS xp_events (

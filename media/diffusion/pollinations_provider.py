@@ -13,10 +13,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from core.paths import DATA
+
 from media.diffusion.provider_base import ImageProvider
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
-_OUTPUT_DIR = _ROOT / "data" / "diffusion_output"
+_OUTPUT_DIR = DATA / "diffusion_output"
 
 # New endpoint (2026)
 _GEN_URL = "https://gen.pollinations.ai/image/{prompt}"

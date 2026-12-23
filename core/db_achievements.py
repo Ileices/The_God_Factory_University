@@ -31,18 +31,13 @@ _ACHIEVEMENT_DEFS = [
 ]
 
 
-def seed_achievements(tx_func, add_xp_func=None) -> None:
-    """Insert achievement rows if they don't exist yet.
+_ADD = "INSERT OR IGNORE INTO achievements (id,title,description,category,xp_reward) VALUES (?,?,?,?,?)"
 
-    Args:
-        tx_func: The ``tx()`` context-manager from database.py.
-    """
+
+def seed_achievements(tx_func, add_xp_func=None) -> None:
+    """Insert achievement rows if they don't exist yet."""
     with tx_func() as con:
-        for aid, title, desc, cat, xp in _ACHIEVEMENT_DEFS:
-            con.execute(
-                "INSERT OR IGNORE INTO achievements (id,title,description,category,xp_reward) VALUES (?,?,?,?,?)",
-                (aid, title, desc, cat, xp),
-            )
+        con.executemany(_ADD, _ACHIEVEMENT_DEFS)
 
 
 def unlock_achievement(achievement_id: str, tx_func, add_xp_func) -> bool:
@@ -54,6 +49,8 @@ def unlock_achievement(achievement_id: str, tx_func, add_xp_func) -> bool:
         add_xp_func: The ``add_xp()`` function from database.py.
     """
     with tx_func() as con:
+        # without the app (Seed, a script) nothing has filled the table yet
+        con.executemany(_ADD, [d for d in _ACHIEVEMENT_DEFS if d[0] == achievement_id])
         row = con.execute("SELECT unlocked_at FROM achievements WHERE id=?", (achievement_id,)).fetchone()
         if not row or row["unlocked_at"]:
             return False

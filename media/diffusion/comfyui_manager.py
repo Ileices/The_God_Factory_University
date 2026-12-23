@@ -16,11 +16,13 @@ import urllib.error
 import zipfile
 from pathlib import Path
 
+from core.paths import DATA
+
 _ROOT = Path(__file__).resolve().parent.parent.parent
 _COMFYUI_DIR = _ROOT / "ComfyUI-master" / "ComfyUI-master"
 _COMFYUI_MAIN = _COMFYUI_DIR / "main.py"
 _MODELS_DIR = _COMFYUI_DIR / "models" / "checkpoints"
-_DOWNLOAD_DIR = _ROOT / "data" / "_downloads"
+_DOWNLOAD_DIR = DATA / "_downloads"
 
 COMFYUI_HOST = "127.0.0.1"
 COMFYUI_PORT = 8188
@@ -28,22 +30,21 @@ COMFYUI_URL = f"http://{COMFYUI_HOST}:{COMFYUI_PORT}"
 
 COMFYUI_ZIP_URL = "https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.zip"
 
-# Model catalog — small/free models suitable for educational content
+# Models that come as one file, checked in December 2026 to be there. Photographic ones: a lecture needs a picture of a
+# real thing. (FLUX, Qwen-Image and the like come in several files and need another workflow; SD 1.5 and 2.1 are outdated.)
 MODEL_CATALOG = [
-    {
-        "name": "SD Turbo",
-        "filename": "sd_turbo.safetensors",
-        "url": "https://huggingface.co/stabilityai/sd-turbo/resolve/main/sd_turbo.safetensors",
-        "size_mb": 4975,
-        "description": "Fast 1-step generation, ~5.0 GB checkpoint",
-    },
-    {
-        "name": "SDXL Turbo",
-        "filename": "sdxl_turbo.safetensors",
-        "url": "https://huggingface.co/stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0.safetensors",
-        "size_mb": 6500,
-        "description": "Higher quality, 1-4 steps, ~6.5 GB",
-    },
+    {"name": "RealVisXL 5 Lightning", "filename": "RealVisXL_V5.0_Lightning_fp16.safetensors", "size_mb": 6938,
+     "url": "https://huggingface.co/SG161222/RealVisXL_V5.0_Lightning/resolve/main/RealVisXL_V5.0_Lightning_fp16.safetensors",
+     "description": "Photographs in 6 steps. The best choice for a card with 8 GB or more."},
+    {"name": "RealVisXL 5", "filename": "RealVisXL_V5.0_fp16.safetensors", "size_mb": 6938,
+     "url": "https://huggingface.co/SG161222/RealVisXL_V5.0/resolve/main/RealVisXL_V5.0_fp16.safetensors",
+     "description": "The same model with 28 steps: finer, about four times slower."},
+    {"name": "Juggernaut XL 9", "filename": "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors", "size_mb": 7105,
+     "url": "https://huggingface.co/RunDiffusion/Juggernaut-XL-v9/resolve/main/Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
+     "description": "Photographs with strong light; good for places and machines."},
+    {"name": "DreamShaper 8", "filename": "DreamShaper_8_pruned.safetensors", "size_mb": 2133,
+     "url": "https://huggingface.co/Lykon/DreamShaper/resolve/main/DreamShaper_8_pruned.safetensors",
+     "description": "Small and versatile, for cards with 4 to 6 GB."},
 ]
 
 
@@ -321,7 +322,7 @@ def launch_server() -> tuple[bool, str]:
         return False, f"ComfyUI's environment is not ready: {why}"
 
     try:
-        _log_dir = _ROOT / "data" / "logs"
+        _log_dir = DATA / "logs"
         _log_dir.mkdir(parents=True, exist_ok=True)
         _log_path = _log_dir / "comfyui_server.log"
         _log_file = open(_log_path, "w", encoding="utf-8")

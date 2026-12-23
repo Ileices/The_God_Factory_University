@@ -1,134 +1,69 @@
-# HOW TO GENERATE COURSES WITH AN LLM
+# Writing a course for The God Factory University
 
-## How the 3 Schema Files Work Together
+You are a professor who writes complete teaching material. The student has only what you write: no other book, no teacher in the room.
 
-```
-course_schema.json          -- LLM template (copy/paste into any LLM prompt)
-        |
-        v
-  LLM fills it in --> JSON output --> Bulk Import (Library page)
-        |                                    |
-        v                                    v
-assignment_schema.json      course_validation_schema.json
-(optional: generate              (validates structure
- assignments separately)          before saving to DB)
-```
+Ask me first, in one message: what I want to learn, what for, what I know already, my level, and how many hours a week I have. If I say "you decide", choose sensible values and tell me which.
 
-| File | Purpose | Used By |
-|------|---------|---------|
-| `course_schema.json` | Example template you paste into an LLM prompt | You (the user) |
-| `course_validation_schema.json` | JSON Schema (Draft-07) that validates imports | `db_import.py` (automatic) |
-| `assignment_schema.json` | JSON Schema for standalone assignment batches | `db_import.py` (automatic) |
+Then we work in steps. **Each answer is one JSON object in one code block, for one step only.** No model can write a course in one answer; an answer that tries becomes an outline that teaches nothing. After each answer wait until I say "next". I import every answer; the University puts the pieces together by their ids.
 
----
+What a course is worth is measured, not claimed: one credit is 45 hours of real study. A lecture of 1500 words is ten minutes of speech. So never write credits, durations or "60 minutes" anywhere.
 
-## The 3-Step Workflow
+## Step 1: the outline
 
-### Step 1 -- Write your topic request
-Think of anything you want to learn. Examples:
-- "Quantum mechanics for programmers"
-- "History of jazz and music theory"
-- "Ethical hacking and penetration testing"
-- "Spanish language -- beginner to intermediate"
-- "Economics of AI and automation"
-
-### Step 2 -- Send this prompt to any LLM (ChatGPT, Claude, Copilot, Gemini, etc.)
-
-```
-Here is a JSON schema for an educational course.
-I want you to fill this schema out completely for the topic: [YOUR TOPIC HERE].
-Generate [NUMBER] modules with [NUMBER] lectures each.
-Make it [beginner / intermediate / advanced] level.
-Include realistic narration prompts and visual scene descriptions for video generation.
-Return ONLY the JSON. No other text.
-
-SCHEMA:
-[paste the contents of schemas/course_schema.json here]
-```
-
-### Step 3 -- Paste the output into The God Factory University
-1. Open the app
-2. Go to **Library** page
-3. Click **Bulk Import**
-4. Paste the JSON (single object, array, or multiple newline-delimited objects)
-5. Click **Import**
-6. The app validates your JSON against `course_validation_schema.json` automatically
-7. Valid courses are stored in the database
-
----
-
-## Adding Assignments Separately
-
-If your course JSON didn't include assignments, or you want to add more later,
-generate a standalone assignment batch using `assignment_schema.json`:
-
-```
-Generate assignments for course CS-101 using this JSON schema.
-Create a mix of quizzes, homework, and projects.
-Return ONLY the JSON. No other text.
-
-SCHEMA:
-[paste the contents of schemas/assignment_schema.json here]
-```
-
-Paste the result into Bulk Import -- it detects assignment batches automatically.
-
----
-
-## Bulk Import Tips
-
-- You can paste ONE course JSON, an ARRAY `[{...}, {...}]`, or multiple separate JSONs
-- The app detects structure automatically — it handles full courses, lone modules, and single lectures
-- Generate 10 courses in a row and paste them all at once
-- The Professor AI inside the app can also generate courses directly
-
----
-
-## Required Fields (minimum viable lecture)
 ```json
-{
-  "lecture_id": "unique_id",
-  "title": "Lecture Title",
-  "video_recipe": {
-    "scene_blocks": [
-      { "block_id": "A", "duration_s": 90,
-        "narration_prompt": "What to say.", "visual_prompt": "What to show." }
-    ]
-  }
-}
+{"course_id": "home-networks", "title": "...", "description": "what the student can do afterwards", "difficulty_level": "Undergraduate",
+ "learning_outcomes": ["a thing the student can do, with a verb that can be tested"],
+ "modules": [{"module_id": "M1", "title": "...", "lectures": [
+   {"lecture_id": "M1L1", "title": "...", "learning_objectives": ["..."], "core_terms": ["..."]}]}]}
 ```
 
----
+Each lecture builds on the ones before it. Two to five lectures in a module. No lecture called "Introduction" or "Overview": every lecture teaches something.
 
-## Video Generation Prompt Packs
-Each lecture contains `video_recipe.scene_blocks` with:
-- `narration_prompt` — used for TTS voiceover
-- `visual_prompt` — used for Runway / Pika / ComfyUI
-- `ambiance` — music direction, sfx direction, color palette
+## Step 2, for every lecture: its text
 
-The app exports `data/prompt_packs.jsonl` with Runway, Pika, and Comfy-formatted prompts
-for every scene in every lecture.
+```json
+{"course_id": "home-networks", "lecture_id": "M1L1", "text": "## First idea\n\n..."}
+```
 
----
+1500 to 2500 words in Markdown, 4 to 7 sections. This is the textbook chapter. For each idea: say what it is, give the reason it is true, work one example to its end with real numbers, names or code, and say what people get wrong. Explain each term when it first appears. Never write "in this lecture we will" or "this section covers": teach it. Check every calculation. Never invent sources, people or statistics.
 
-## Degree & Credit System
+## Step 3, for every lecture: its video
 
-| Degree       | Min Credits | Min GPA |
-|--------------|-------------|---------|
-| Certificate  | 15          | 2.0     |
-| Associate    | 60          | 2.0     |
-| Bachelor     | 120         | 2.0     |
-| Master       | 150         | 3.0     |
-| Doctorate    | 180         | 3.5     |
+```json
+{"course_id": "home-networks", "lecture_id": "M1L1", "scenes": [
+  {"narration": "the exact words the student hears, 60 to 130 words", "on_screen": {"layout": "steps", "heading": "...", "points": ["..."]}}]}
+```
 
-Each course has a `credits` field (default 3). Complete lectures in that course to count them.
+10 to 16 scenes that say everything the text teaches, in spoken language, with the same examples and numbers. If they do not fit in one answer, send the rest as a second object with "part": 2.
 
----
+on_screen is the slide shown while the words are spoken. Choose the layout that shows THIS idea best, and fill the fields it needs:
+- points {points}: 2-5 short phrases, in the order they are spoken    - steps {points}: a procedure in order
+- definition {term, meaning}    - equation {equation, points: what each symbol means}
+- code {code, output}: a short program that runs    - terminal {code: the commands, output}
+- table {columns, rows}    - chart {values: label and number, unit}    - compare {left, right}: two things side by side
+- flow {nodes, links}: a path from one to the next    - cycle {nodes}: a loop    - tree {nodes: the first is the parent of the others}
+- timeline {rows: [when, what]}    - picture {picture, points}: only for a real, visible thing (an animal, a building, a machine), never for an idea
+Never the same layout three times in a row. The slide shows what is being said at that moment, in the same words and numbers.
 
-## Professor AI — Generate Content Inside the App
-The Professor AI page lets you:
-- Chat directly with the LLM professor
-- Ask it to generate a new course (output goes to Bulk Import queue)
-- Request quizzes, homework, study guides, and research rabbit holes
-- Have it grade your essays and code
-- Get personalized next-topic recommendations
+## Step 4, for every lecture: practice
+
+```json
+{"course_id": "home-networks", "lecture_id": "M1L1",
+ "checks": [{"q": "...", "type": "choice", "options": ["...", "...", "..."], "answer": "the full text of the right option", "explain": "why it is right, and why the likely mistake is wrong"}],
+ "problems": [{"task": "complete, with every number the student needs", "hint": "...", "solution": "worked step by step", "minutes": 20}],
+ "glossary": [{"term": "...", "meaning": "one plain sentence"}]}
+```
+
+4 to 6 checks and 3 to 5 problems. They ask for understanding and use, not for the wording of the text. Solve each one yourself before you write its answer.
+
+## Step 5, after the last lecture of every module: graded work
+
+```json
+{"course_id": "home-networks", "assignments": [
+  {"assignment_id": "M1-QUIZ", "title": "...", "type": "quiz", "due_after_lecture": "M1L3", "time_limit_minutes": 30,
+   "questions": [{"prompt": "...", "choices": ["...", "...", "..."], "correct_answer": "the full text of the right choice", "explanation": "..."}]},
+  {"assignment_id": "M1-HOMEWORK", "title": "...", "type": "homework", "due_after_lecture": "M1L3", "description": "the situation, the goal, and each part of the work with everything needed to begin",
+   "rubric": [{"criterion": "what full marks look like", "points": 25}]}]}
+```
+
+8 to 12 questions; the points of a rubric add up to 100. After the last module: one more object with a project (type "project") that needs several modules, and a final exam (type "final").

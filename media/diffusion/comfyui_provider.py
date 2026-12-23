@@ -10,13 +10,15 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from core.paths import DATA
+
 from media.diffusion.provider_base import ImageProvider
 
 # Default ComfyUI installation path (relative to project root)
 _ROOT = Path(__file__).resolve().parent.parent.parent
 _COMFYUI_DIR = _ROOT / "ComfyUI-master" / "ComfyUI-master"
 _COMFYUI_MAIN = _COMFYUI_DIR / "main.py"
-_OUTPUT_DIR = _ROOT / "data" / "diffusion_output"
+_OUTPUT_DIR = DATA / "diffusion_output"
 
 COMFYUI_HOST = "127.0.0.1"
 COMFYUI_PORT = 8188
@@ -57,18 +59,30 @@ def available_checkpoints(url: str | None = None) -> list[str]:
 
 
 def _preset(ckpt: str) -> dict:
-    """Turbo/lightning models are made for 1-4 steps at cfg ~1; 20 steps at cfg 7 burns them."""
+    """The settings a model was made for. Turbo and Lightning models want few steps and almost no guidance (25 steps at
+    guidance 7 burn them), and every model draws doubled limbs and heads far from the size it was trained at."""
     low = ckpt.lower()
-    if "turbo" in low or "lightning" in low or "lcm" in low:
-        return {"steps": 4, "cfg": 1.0, "sampler_name": "euler_ancestral", "scheduler": "normal"}
-    return {"steps": 25, "cfg": 7.0, "sampler_name": "euler", "scheduler": "normal"}
+    side = 1024 if "xl" in low else 512
+    if "lightning" in low:
+        return {"steps": 6, "cfg": 1.5, "sampler_name": "dpmpp_sde", "scheduler": "karras", "side": side}
+    if "turbo" in low or "lcm" in low:
+        return {"steps": 4, "cfg": 1.0, "sampler_name": "euler_ancestral", "scheduler": "normal", "side": 512}
+    if side == 1024:
+        return {"steps": 28, "cfg": 5.0, "sampler_name": "dpmpp_2m", "scheduler": "karras", "side": side}
+    return {"steps": 28, "cfg": 7.0, "sampler_name": "dpmpp_2m", "scheduler": "karras", "side": side}
+
+
+def _size(width: int, height: int, side: int) -> tuple[int, int]:
+    """The shape that was asked for, at as many pixels as the model was trained with, in steps of 64."""
+    f = (side * side / max(1, width * height)) ** 0.5
+    return max(256, round(width * f / 64) * 64), max(256, round(height * f / 64) * 64)
 
 
 def _pick_checkpoint(names: list[str]) -> str:
     want = _setting("comfyui_checkpoint", "")
     if want and want in names:
         return want
-    for pref in ("sdxl_turbo", "sd_turbo", "turbo", "sdxl", "v1-5", ""):
+    for pref in ("realvis", "juggernaut", "lightning", "dreamshaper", "sdxl", "xl", "realistic", "turbo", ""):
         for n in names:
             if pref in n.lower():
                 return n
@@ -78,9 +92,7 @@ def _pick_checkpoint(names: list[str]) -> str:
 def _text_to_image_workflow(prompt: str, width: int, height: int, ckpt: str = "sd_turbo.safetensors") -> dict:
     """Build a minimal text-to-image workflow for ComfyUI queue API."""
     p = _preset(ckpt)
-    # sizes in multiples of 64 (the latent grid); turbo SD 1.x/2.x models work best near 512
-    w = max(256, int(width) // 64 * 64)
-    h = max(256, int(height) // 64 * 64)
+    w, h = _size(int(width), int(height), p["side"])
     return {
         "prompt": {
             "3": {
@@ -109,17 +121,14 @@ def _text_to_image_workflow(prompt: str, width: int, height: int, ckpt: str = "s
             "6": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
-                    "text": (
-                        f"{prompt}, educational illustration, clean layout, "
-                        "soft volumetric lighting, high detail"
-                    ),
+                    "text": prompt,
                     "clip": ["4", 1],
                 },
             },
             "7": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
-                    "text": "blurry text, logo, watermark, low contrast, nsfw",
+                    "text": "text, letters, logo, watermark, deformed, blurry, collage, nude",
                     "clip": ["4", 1],
                 },
             },

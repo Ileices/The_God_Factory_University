@@ -1,32 +1,31 @@
-"""Scene assembly: narration, speech, captions, the slide, and the sound mix of one scene."""
+"""One scene as data: what is said, when each word is spoken, what the slide shows; and the sound of the whole lecture.
+
+Drawing and encoding are in segment.py, the order of work in encoder.py. A voice recording is kept under a name made from
+its words and voice, so rendering again after a change of the slides asks the voice service for nothing.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
+import math
+import os
 import re
-from dataclasses import dataclass
+import subprocess
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 
 from core.database import get_setting
 from core.logger import log_error
-from media.audio_engine import audio_duration, generate_ambient, generate_binaural, synth_tts, write_wav_stereo
+from media.audio_engine import BINAURAL_PRESETS, SAMPLE_RATE, synth_tts
 from media.captions import Cue, cues, timing_file, word_times
-from media.video.slides import Slide, build_frames, on_screen
-
-# ─── Configure moviepy to use bundled ffmpeg ──────────────────────────────────
-try:
-    import imageio_ffmpeg
-    from moviepy.config import change_settings
-    change_settings({"FFMPEG_BINARY": imageio_ffmpeg.get_ffmpeg_exe()})
-except Exception:
-    pass
-
-from moviepy.editor import AudioFileClip, CompositeAudioClip, VideoClip, concatenate_audioclips
+from media.output_paths import get_video_cache_dir
+from media.video.segment import ffmpeg_exe, quiet
+from media.video.look import on_screen
 
 TAIL = 0.7        # quiet after the last word of a scene
-BLEND = 0.35      # one slide dissolves into the next
 
 
 # ─── Settings ─────────────────────────────────────────────────────────────────
@@ -34,7 +33,8 @@ BLEND = 0.35      # one slide dissolves into the next
 def load_vfx_config() -> dict:
     """Video options from the settings.
 
-    captions: "burned" (drawn on the video), "file" (only the .vtt/.srt next to it) or "off"."""
+    captions: "burned" (drawn on the video), "file" (only the .vtt/.srt next to it) or "off".
+    ai_backgrounds: look for pictures for scenes that ask for one (the name is from when they were backgrounds)."""
     defaults = {"transitions": True, "captions": "burned", "ai_backgrounds": True, "watermark": True, "music": True}
     raw = get_setting("vfx_config", "")
     if raw:
@@ -73,6 +73,8 @@ def scenes_from_text(lecture: dict, max_scenes: int = 12) -> list[dict]:
     src = lecture.get("seed_file")
     if src and Path(str(src)).is_file():
         text = Path(str(src)).read_text(encoding="utf-8", errors="replace")
+    if not text and lecture.get("text"):
+        text = str(lecture["text"])
     if not text:
         parts = []
         for s in lecture.get("generated_sections") or []:
@@ -107,105 +109,128 @@ def scenes_from_text(lecture: dict, max_scenes: int = 12) -> list[dict]:
     return [{"block_id": "A", "narration_prompt": said, "visual_prompt": title}]
 
 
+# ─── Voice ────────────────────────────────────────────────────────────────────
+
+def pcm(path: Path) -> np.ndarray:
+    """A sound file as stereo samples; empty when it cannot be read."""
+    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-i", str(path), "-f", "s16le", "-ac", "2", "-ar", str(SAMPLE_RATE), "-"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **quiet())
+    return np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], np.int16).reshape(-1, 2)
+
+
+def speak(text: str, tts: dict, make: bool = True) -> tuple[Path | None, np.ndarray]:
+    """The recording of a text and its samples. With make=False only a recording that is already there."""
+    voice = [str(tts.get(k, "")) for k in ("voice_id", "rate_str", "pitch_str")]
+    name = hashlib.sha1("|".join([text, *voice, str(get_setting("tts_engine", ""))]).encode()).hexdigest()[:24]
+    path = get_video_cache_dir() / "_voice" / f"{name}.mp3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # a voice that reports its words is the good one; what a fallback engine made while it was away is not kept for long
+    if path.is_file() and path.stat().st_size > 1024 and (timing_file(path).is_file() or time.time() - path.stat().st_mtime < 3600):
+        for f in (path, timing_file(path)):
+            if f.is_file() and timing_file(path).is_file():
+                os.utime(f)
+        return path, pcm(path)
+    if not make:
+        return None, np.zeros((0, 2), np.int16)
+    work = path.with_name(f"{name}.{os.getpid()}.part.mp3")
+    try:
+        synth_tts(text, work, voice_id=voice[0], rate=voice[1], pitch=voice[2])
+        if timing_file(work).is_file():
+            os.replace(timing_file(work), timing_file(path))
+        os.replace(work, path)
+    finally:
+        for f in (work, timing_file(work)):
+            f.unlink(missing_ok=True)
+    return path, pcm(path)
+
+
 # ─── One scene ────────────────────────────────────────────────────────────────
 
 @dataclass
 class Scene:
     block_id: str
-    duration: float
-    slide: Slide
+    frames: int
+    fps: int
+    spec: dict
+    index: int
+    total: int
     words: list
     cues: list[Cue]
-    audio: object
-    heading: str
+    speech: np.ndarray
     voiced: bool
+    image: str = ""
+    lecture: dict = field(default_factory=dict)
+    brand: str = ""
     burn: bool = True
 
-    def frames(self, start: float = 0.0, full: float | None = None) -> Callable[[float], np.ndarray]:
-        return build_frames(self.slide, self.words, self.cues, self.duration, self.burn, (start, start + self.duration, full or self.duration))
+    @property
+    def duration(self) -> float:
+        return self.frames / self.fps
 
-    def clip(self, fps: int) -> VideoClip:
-        return VideoClip(self.frames(), duration=self.duration).set_fps(fps).set_audio(self.audio)
+    def look(self) -> dict:
+        """What is needed to draw its slide."""
+        return {"spec": self.spec, "lecture": self.lecture, "index": self.index, "total": self.total, "image": self.image, "brand": self.brand}
 
-
-def _mix(speech: Path | None, dur: float, temp: Path, binaural: str, output_mode: str, music: bool):
-    layers = []
-    if output_mode in ("full", "music_only") and (music or output_mode == "music_only"):
-        amb, bin_ = temp.with_name(temp.name + "_amb.wav"), temp.with_name(temp.name + "_bin.wav")
-        write_wav_stereo(amb, generate_ambient(dur, volume=0.10))
-        layers.append(AudioFileClip(str(amb)).volumex(0.30))
-        if binaural and binaural != "none":
-            write_wav_stereo(bin_, generate_binaural(dur, preset=binaural, volume=0.12))
-            layers.append(AudioFileClip(str(bin_)).volumex(0.18))
-    if speech is not None and output_mode in ("full", "narration_only"):
-        layers.append(AudioFileClip(str(speech)))
-    if not layers:  # no voice engine worked and no music: silence keeps the file playable
-        quiet = temp.with_name(temp.name + "_quiet.wav")
-        write_wav_stereo(quiet, np.zeros((int(dur * 44100) + 1, 2), np.int16))
-        layers.append(AudioFileClip(str(quiet)))
-    return CompositeAudioClip(layers).set_duration(dur)
+    def job(self, W: int, H: int, encoder: list[str], start: float = 0.0, full: float = 0.0, prev: "Scene | None" = None) -> dict:
+        w = lambda x: [x.text, round(x.start, 3), round(x.end, 3)]  # noqa: E731
+        return {**self.look(), "block_id": self.block_id, "W": W, "H": H, "fps": self.fps, "frames": self.frames, "dur": self.duration, "burn": self.burn,
+                "start": round(start, 4), "full": round(full or self.duration, 4), "words": [w(x) for x in self.words],
+                "cues": [[round(c.start, 3), round(c.end, 3), [w(x) for x in c.words], c.split] for c in self.cues],
+                "prev": prev.look() if prev else None, "encoder": encoder}
 
 
-def build_scene(lecture: dict, scene: dict, temp_dir: Path, tts_settings: dict, output_mode: str = "full", bg_image=None,
-                scene_index: int = 0, total_scenes: int = 1, width: int | None = None, height: int | None = None, vfx: dict | None = None) -> Scene:
+def build_scene(lecture: dict, scene: dict, tts_settings: dict, index: int = 0, total: int = 1, fps: int = 24, output_mode: str = "full", vfx: dict | None = None,
+                make_voice: bool = True) -> Scene:
     vfx = vfx or load_vfx_config()
-    bid = str(scene.get("block_id", "A"))
-    lid = re.sub(r"[^\w\-]+", "_", str(lecture.get("lecture_id", "lec")))
-    W = int(width or get_setting("video_width", "1280")) // 2 * 2
-    H = int(height or get_setting("video_height", "720")) // 2 * 2
-    said = narration_of(scene)
-
-    speech: Path | None = temp_dir / f"{lid}_{bid}_tts.mp3"
-    spoken = 0.0
+    bid, said = str(scene.get("block_id", "A")), narration_of(scene)
+    path, sound = None, np.zeros((0, 2), np.int16)
     if said and output_mode != "music_only":
-        timing_file(speech).unlink(missing_ok=True)
         try:
-            synth_tts(said, speech, voice_id=str(tts_settings["voice_id"]), rate=str(tts_settings["rate_str"]), pitch=str(tts_settings["pitch_str"]))
-            spoken = audio_duration(speech)
+            path, sound = speak(said, tts_settings, make_voice)
         except Exception as e:  # noqa: BLE001 - no voice is no reason to lose the scene: its captions carry the words
             log_error(f"TTS failed for scene {bid}: {e}", category="tts", error_id="TTS_FAIL")
-    voiced = spoken >= 0.8 and speech.exists() and speech.stat().st_size > 1024
-    if not voiced:
-        speech, spoken = None, max(4.0, len(said.split()) / 2.5)
+    voiced = len(sound) >= 0.8 * SAMPLE_RATE
+    spoken = len(sound) / SAMPLE_RATE if voiced else max(4.0, len(said.split()) / 2.5)
     # a scene lasts as long as what is said in it; a length set by hand in the Timeline Editor can only make it longer
-    dur = max(spoken + TAIL, float(scene.get("duration_override_s") or 0))
-    words = word_times(said, speech, spoken)
-    spec = on_screen(lecture, scene, said, scene_index, total_scenes)
-    slide = Slide(spec, lecture, W, H, scene_index, total_scenes, bg_image, "The God Factory University" if vfx.get("watermark", True) else "")
-    audio = _mix(speech, dur, temp_dir / f"{lid}_{bid}", str(tts_settings.get("binaural") or "none"), output_mode, bool(vfx.get("music", True)))
+    n = math.ceil(max(spoken + TAIL, float(scene.get("duration_override_s") or 0)) * fps)
+    words = word_times(said, path if voiced else None, spoken)
     mode = str(vfx.get("captions", "burned"))
-    return Scene(bid, dur, slide, words, cues(words, dur) if mode != "off" else [], audio, spec["heading"], voiced, mode == "burned")
+    small = {k: str(lecture.get(k) or "") for k in ("title", "module_title", "course_title")}
+    return Scene(bid, n, fps, on_screen(lecture, scene, said, index, total), index, total, words, cues(words, n / fps) if mode != "off" else [], sound if voiced else sound[:0], voiced,
+                 str(scene.get("image_file") or ""), small, "The God Factory University" if vfx.get("watermark", True) else "", mode == "burned")
 
 
-def build_scene_clip(lecture: dict, scene: dict, temp_dir: Path, tts_settings: dict, output_mode: str = "full", bg_image=None,
-                     scene_index: int = 0, total_scenes: int = 1) -> VideoClip:
-    """One scene as a clip of its own."""
-    return build_scene(lecture, scene, temp_dir, tts_settings, output_mode, bg_image, scene_index, total_scenes).clip(int(get_setting("video_fps", "24")))
+# ─── The sound of a lecture ───────────────────────────────────────────────────
+
+def _loop(parts: list[tuple[float, float]], seconds: int, waves: tuple[tuple[float, float], ...] = ()) -> np.ndarray:
+    """Tones as a piece that repeats without a seam: every frequency fits a whole number of times."""
+    t = np.arange(seconds * SAMPLE_RATE, dtype=np.float64) / SAMPLE_RATE
+    out = sum(a * np.sin(2 * np.pi * f * t) for f, a in parts)
+    for f, depth in waves:
+        out *= 1 - depth + depth * np.sin(2 * np.pi * f * t)
+    return out.astype(np.float32)
 
 
-def assemble(scenes: list[Scene], fps: int, transitions: bool = True) -> tuple[VideoClip, list[Cue], list[tuple[float, str]]]:
-    """All scenes as one clip, with the captions and chapters on the clip's own clock. Slides dissolve into each other
-    without overlapping, so speech and captions never run into the next scene."""
-    starts, t = [], 0.0
-    for s in scenes:
-        starts.append(t)
-        t += s.duration
-    full = t
-    makers = [s.frames(a, full) for s, a in zip(scenes, starts)]
-    ends: dict[int, np.ndarray] = {}
-
-    def make_frame(t: float) -> np.ndarray:
-        i = max(0, int(np.searchsorted(starts, t, side="right")) - 1)
-        local = min(t - starts[i], scenes[i].duration - 1e-3)
-        frame = makers[i](local)
-        if transitions and i and local < BLEND:
-            if i - 1 not in ends:
-                ends.clear()
-                ends[i - 1] = makers[i - 1](scenes[i - 1].duration - 1e-3)
-            k = local / BLEND
-            return (ends[i - 1] * (1 - k) + frame * k).astype(np.uint8)
-        return frame
-
-    all_cues = [Cue(c.start + a, c.end + a, c.words, c.split) for s, a in zip(scenes, starts) for c in s.cues]
-    video = VideoClip(make_frame, duration=full).set_fps(fps).set_audio(concatenate_audioclips([s.audio for s in scenes]))
-    return video, all_cues, [(a, s.heading) for s, a in zip(scenes, starts)]
+def soundtrack(scenes: list[Scene], binaural: str = "none", output_mode: str = "full", music: bool = True) -> np.ndarray:
+    """Speech of all scenes with the quiet pad and the optional binaural layer under it, as one piece of sound."""
+    n = round(sum(s.duration for s in scenes) * SAMPLE_RATE)
+    out = np.zeros((n, 2), np.float32)
+    fade = min(4 * SAMPLE_RATE, n // 4)
+    edge = np.ones(n, np.float32)
+    if fade:
+        edge[:fade], edge[-fade:] = np.linspace(0, 1, fade), np.linspace(1, 0, fade)
+    if output_mode in ("full", "music_only") and (music or output_mode == "music_only"):
+        pad = _loop([(220, 0.10), (275, 0.05), (330, 0.033), (440, 0.025)], 50, ((0.08, 0.15), (0.3, 0.04))) * (0.30 * 32767)
+        out += (np.resize(pad, n) * edge)[:, None]
+        p = BINAURAL_PRESETS.get(binaural) or {}
+        if p.get("base"):
+            for ear, f in enumerate((p["base"], p["base"] + p["beat"])):
+                out[:, ear] += np.resize(_loop([(f, 0.12), (2 * f, 0.036)], 10) * (0.18 * 32767), n) * edge
+    if output_mode in ("full", "narration_only"):
+        at = 0.0
+        for s in scenes:
+            i = round(at * SAMPLE_RATE)
+            piece = s.speech[:n - i]
+            out[i:i + len(piece)] += piece
+            at += s.duration
+    return np.clip(out, -32768, 32767).astype(np.int16)

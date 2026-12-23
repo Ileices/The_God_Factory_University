@@ -1,4 +1,4 @@
-"""Backward-compatible shim - all logic moved to media.video subpackage."""
-from media.video.encoder import render_lecture, batch_render_all, reorder_and_render
+"""Backward-compatible shim: the renderer is in media.video."""
+from media.video.encoder import render_lecture, batch_render_all, reorder_and_render, storyboard
 
-__all__ = ["render_lecture", "batch_render_all", "reorder_and_render"]
+__all__ = ["render_lecture", "batch_render_all", "reorder_and_render", "storyboard"]

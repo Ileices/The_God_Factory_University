@@ -7,11 +7,13 @@ import urllib.request
 import json
 from pathlib import Path
 
+from core.paths import DATA
+
 from core.database import get_setting
 from media.diffusion.provider_base import ImageProvider
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
-_OUTPUT_DIR = _ROOT / "data" / "diffusion_output"
+_OUTPUT_DIR = DATA / "diffusion_output"
 
 DEEPAI_URL = "https://api.deepai.org/api/text2img"
 

@@ -1,4 +1,4 @@
-﻿"""Public course-tree facade over focused domain modules."""
+"""Public course-tree facade over focused domain modules."""
 from __future__ import annotations
 
 from core.course_tree_competency import (
@@ -41,11 +41,7 @@ from core.course_tree_queries import (
 # Re-export decomposition helpers through the original import surface.
 from core.decomposition import (
     PACING_TEMPLATES,
-    build_decomposition_prompt,
-    build_jargon_prompt,
-    build_verification_prompt,
     get_pacing_for_course,
-    register_sub_courses,
 )
 
 __all__ = [
@@ -77,8 +73,4 @@ __all__ = [
     "check_mastery",
     "PACING_TEMPLATES",
     "get_pacing_for_course",
-    "build_decomposition_prompt",
-    "build_jargon_prompt",
-    "build_verification_prompt",
-    "register_sub_courses",
 ]

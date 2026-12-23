@@ -5,12 +5,14 @@ import hashlib
 import time
 from pathlib import Path
 
+from core.paths import DATA
+
 import requests
 
 from core.database import get_setting
 from media.diffusion.provider_base import ImageProvider
 
-_OUT = Path(__file__).resolve().parent.parent.parent / "data" / "diffusion_output"
+_OUT = DATA / "diffusion_output"
 
 
 class LeonardoProvider(ImageProvider):

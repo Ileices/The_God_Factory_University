@@ -6,11 +6,13 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
+from core.paths import DATA
+
 from core.database import get_setting
 from media.diffusion.provider_base import ImageProvider
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
-_OUTPUT_DIR = _ROOT / "data" / "diffusion_output"
+_OUTPUT_DIR = DATA / "diffusion_output"
 HF_API_URL = "https://api-inference.huggingface.co/models/stabilityai/stable-diffusion-xl-base-1.0"
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import importlib
 import sys
+import re
 from pathlib import Path
 
 import pytest
@@ -28,9 +29,20 @@ def _get_imports_from_file(filepath: Path) -> list[tuple[str, list[str]]]:
     return results
 
 
+def _has(mod, name: str) -> bool:
+    """A name in a module, or a module in a package (from core import course_desk)."""
+    if hasattr(mod, name):
+        return True
+    try:
+        importlib.import_module(f"{mod.__name__}.{name}")
+        return True
+    except ImportError:
+        return False
+
+
 def _get_page_files() -> list[Path]:
-    """Return all .py files in the pages/ directory."""
-    return sorted(PAGES_DIR.glob("*.py"))
+    """Return all .py files in pages/ and the parts of pages kept in ui/."""
+    return sorted([*PAGES_DIR.rglob("*.py"), *(ROOT / "ui").glob("*.py")])
 
 
 class TestPageImports:
@@ -57,7 +69,7 @@ class TestPageImports:
                 errors.append(f"Module {module_name!r} cannot be imported")
                 continue
             for sym in symbol_names:
-                if not hasattr(mod, sym):
+                if not _has(mod, sym):
                     errors.append(
                         f"{page_file.name}: {module_name}.{sym} does not exist"
                     )
@@ -86,7 +98,7 @@ class TestAppImports:
                 errors.append(f"Module {module_name!r} cannot be imported")
                 continue
             for sym in symbol_names:
-                if not hasattr(mod, sym):
+                if not _has(mod, sym):
                     errors.append(f"app.py: {module_name}.{sym} does not exist")
         assert not errors, "Missing symbols:\n" + "\n".join(errors)
 
@@ -125,7 +137,7 @@ class TestHelpNavigation:
         app_file = ROOT / "app.py"
         missing = []
 
-        files = list(pages_dir.glob("*.py")) + [app_file]
+        files = [*pages_dir.rglob("*.py"), *(ROOT / "ui").glob("*.py"), app_file]
         for py_file in files:
             text = py_file.read_text(encoding="utf-8")
             for m in re.finditer(r'help_button\(["\']([^"\']+)', text):
@@ -138,3 +150,16 @@ class TestHelpNavigation:
     def test_minimum_entry_count(self):
         from core.help_registry import HELP_ENTRIES
         assert len(HELP_ENTRIES) >= 32, f"Expected >=32 help entries, got {len(HELP_ENTRIES)}"
+
+
+def test_the_guide_is_the_help():
+    from core.help_registry import as_guide
+    root = Path(__file__).resolve().parent.parent
+    assert (root / "USAGE_GUIDE.md").read_text(encoding="utf-8") == as_guide(), "run: python -m core.help_registry"
+
+
+def test_the_readme_names_only_files_that_exist():
+    root = Path(__file__).resolve().parent.parent
+    for doc in ("README.md", "docs/api_reference.md"):
+        for name in re.findall(r"`([\w./]+\.(?:py|md|bat|sh))`", (root / doc).read_text(encoding="utf-8")):
+            assert (root / name).exists(), f"{doc} names {name}"

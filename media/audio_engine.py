@@ -25,7 +25,9 @@ from typing import Literal
 import numpy as np
 
 SAMPLE_RATE = 44100
-CACHE_DIR = Path(__file__).resolve().parent.parent / "exports" / "_audio_cache"
+from core.paths import EXPORTS
+
+CACHE_DIR = EXPORTS / "_audio_cache"
 
 VOICES = {
     "Aria (US Female, Natural)":     "en-US-AriaNeural",
@@ -118,17 +120,18 @@ def _synth_pyttsx3(text: str, out_path: Path) -> None:
 
 
 def audio_duration(path: Path) -> float:
-    """Return duration of an audio file in seconds."""
+    """Length of an audio file in seconds; 0 if it cannot be read."""
     try:
-        from moviepy.editor import AudioFileClip
-        with AudioFileClip(str(path)) as clip:
-            return clip.duration
-    except Exception:
-        try:
-            with wave.open(str(path)) as w:
-                return w.getnframes() / w.getframerate()
-        except Exception:
-            return 30.0
+        with wave.open(str(path)) as w:
+            return w.getnframes() / w.getframerate()
+    except (OSError, EOFError, wave.Error):
+        pass
+    import re
+    import subprocess
+    import imageio_ffmpeg
+    r = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path), "-f", "null", "-"], capture_output=True, text=True, errors="replace", timeout=120)
+    t = re.findall(r"time=(\d+):(\d+):([\d.]+)", r.stderr)
+    return int(t[-1][0]) * 3600 + int(t[-1][1]) * 60 + float(t[-1][2]) if t else 0.0
 
 
 # ─── Binaural beats ───────────────────────────────────────────────────────────
@@ -273,101 +276,6 @@ def generate_sfx_bytes(sfx_name: str) -> bytes:
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(mono.tobytes())
     return buf.getvalue()
-
-
-# ─── Loudness & Clipping Helpers ──────────────────────────────────────────────
-
-def measure_rms_lufs(data: np.ndarray) -> float:
-    """Estimate integrated loudness in LUFS (simplified RMS-based).
-
-    Uses the EBU R 128 approximation:
-        LUFS ≈ -0.691 + 10*log10(mean_square)
-    *data* can be int16 or float64 (mono or stereo).
-    Returns -inf for silence.
-    """
-    samples = data.astype(np.float64)
-    if samples.ndim == 2:
-        samples = samples.mean(axis=1)
-    # Normalize int16 range
-    if data.dtype == np.int16:
-        samples = samples / 32768.0
-    mean_sq = np.mean(samples ** 2)
-    if mean_sq == 0:
-        return float("-inf")
-    return -0.691 + 10 * np.log10(mean_sq)
-
-
-def normalize_loudness(data: np.ndarray, target_lufs: float = -14.0) -> np.ndarray:
-    """Scale *data* so its RMS-LUFS matches *target_lufs*.
-
-    Returns the same dtype as input, clipped to valid range.
-    """
-    current = measure_rms_lufs(data)
-    if np.isinf(current):
-        return data
-    diff_db = target_lufs - current
-    gain = 10 ** (diff_db / 20.0)
-    if data.dtype == np.int16:
-        result = np.clip(data.astype(np.float64) * gain, -32768, 32767)
-        return result.astype(np.int16)
-    return np.clip(data * gain, -1.0, 1.0)
-
-
-def detect_clipping(data: np.ndarray, threshold: float = 0.99) -> bool:
-    """Return True if any sample exceeds *threshold* of full scale."""
-    if data.dtype == np.int16:
-        limit = int(32767 * threshold)
-        return bool(np.any(np.abs(data) >= limit))
-    return bool(np.any(np.abs(data) >= threshold))
-
-
-def auto_gain(data: np.ndarray, headroom_db: float = 3.0) -> np.ndarray:
-    """Reduce gain if clipping is detected, leaving *headroom_db* of headroom."""
-    if not detect_clipping(data):
-        return data
-    if data.dtype == np.int16:
-        peak = np.max(np.abs(data.astype(np.float64)))
-        target_peak = 32767 * (10 ** (-headroom_db / 20.0))
-        gain = target_peak / peak if peak > 0 else 1.0
-        return np.clip(data.astype(np.float64) * gain, -32768, 32767).astype(np.int16)
-    peak = np.max(np.abs(data))
-    target_peak = 10 ** (-headroom_db / 20.0)
-    gain = target_peak / peak if peak > 0 else 1.0
-    return np.clip(data * gain, -1.0, 1.0)
-
-
-def write_wav_stereo(path: Path, data: np.ndarray, sample_rate: int = SAMPLE_RATE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(data.tobytes())
-
-
-def mix_audio_files(tts_path: Path, ambient_path: Path, out_path: Path,
-                    tts_vol: float = 1.0, amb_vol: float = 0.3) -> Path:
-    """Mix TTS and ambient WAV files into a single stereo WAV."""
-    try:
-        from moviepy.editor import AudioFileClip, CompositeAudioClip
-        tts = AudioFileClip(str(tts_path)).volumex(tts_vol)
-        amb = AudioFileClip(str(ambient_path)).volumex(amb_vol)
-        # Loop ambient if shorter than TTS
-        if amb.duration < tts.duration:
-            from moviepy.editor import concatenate_audioclips
-            repeats = int(tts.duration / amb.duration) + 1
-            amb = concatenate_audioclips([amb] * repeats).subclip(0, tts.duration)
-        else:
-            amb = amb.subclip(0, tts.duration)
-        mixed = CompositeAudioClip([amb, tts])
-        mixed.write_audiofile(str(out_path), fps=SAMPLE_RATE, codec="pcm_s16le", verbose=False, logger=None)
-        return out_path
-    except Exception:
-        import shutil
-        shutil.copy(str(tts_path), str(out_path))
-        return out_path
-
-
 
 
 def generate_binaural_wav(duration_s: float, base_freq: int = 200, beat_freq: int = 40, volume: float = 0.25) -> bytes:

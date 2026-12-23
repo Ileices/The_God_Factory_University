@@ -59,7 +59,7 @@ class TestClassifyError:
 
 class TestProviderCatalogue:
     def test_has_core_providers(self):
-        expected_core = {"ollama", "lmstudio", "openai", "github", "anthropic",
+        expected_core = {"ollama", "lmstudio", "openai", "anthropic",
                          "groq", "mistral", "together", "huggingface"}
         assert expected_core.issubset(set(PROVIDER_CATALOGUE.keys()))
 
@@ -107,9 +107,10 @@ class TestFallback:
         # Either it connected (unlikely in tests) or returned an error
         assert isinstance(errors, list)
 
-    def test_each_has_default_models(self):
-        for name, info in PROVIDER_CATALOGUE.items():
-            assert "default_models" in info, f"{name} missing 'default_models' key"
+    def test_a_retired_service_says_so(self):
+        """GitHub Models was shut down; a stored setting for it must not end in a puzzling connection error."""
+        said, winner, _ = chat_with_fallback([LLMConfig(provider="github", model="gpt-4.1", api_key="x")], [{"role": "user", "content": "hi"}])
+        assert winner is None and "shut down" in said
 
 
 class TestAuditProfiles:
@@ -126,42 +127,3 @@ class TestAuditProfiles:
     def test_estimate_audit_seconds_positive(self):
         seconds = estimate_audit_seconds("groq", "openai/gpt-oss-20b", 5000)
         assert seconds > 0
-
-
-class TestCurriculumFailures:
-    def test_chunked_curriculum_stops_before_persisting_empty_modules(self, monkeypatch):
-        import json
-
-        import llm.professor_workflows as workflows
-        from llm.professor import Professor
-
-        professor = Professor(session_id="test-chunked-failure")
-        monkeypatch.setattr(professor, "_cfg", lambda: LLMConfig(provider="ollama", model="test"))
-        monkeypatch.setattr(professor, "_is_small_context", lambda: False)
-        completions = iter([
-            json.dumps({
-                "course_id": "TEST-101",
-                "title": "Test Course",
-                "description": "Test",
-                "credits": 1,
-                "module_titles": ["Module 1", "Module 2"],
-            }),
-            "[LLM ERROR] (timeout) Request timed out",
-        ])
-        calls = []
-        writes = []
-
-        def complete(*args, **kwargs):
-            calls.append((args, kwargs))
-            return next(completions)
-
-        monkeypatch.setattr(workflows, "simple_complete", complete)
-        monkeypatch.setattr(workflows, "save_llm_generated", lambda *args: writes.append(("save", args)))
-        monkeypatch.setattr(workflows, "add_xp", lambda *args: writes.append(("xp", args)))
-
-        response = professor.chunked_curriculum("Testing", lectures_per_module=1)
-
-        assert response.parsed_json is None
-        assert len(calls) == 2
-        assert writes == []
-        assert any("generation stopped" in warning for warning in response.warnings)

@@ -1,37 +1,22 @@
-"""
-Universal LLM provider layer for The God Factory University.
+"""The models the University can use, all behind the same few functions.
 
-Supported providers:
-  local    - Ollama (http://localhost:11434)
-  lmstudio - LM Studio (http://localhost:1234, OpenAI-compatible)
-  openai   - OpenAI API
-  github   - GitHub Models (models.inference.ai.azure.com)
-  anthropic- Anthropic Claude API
-  groq     - Groq (OpenAI-compatible, very fast)
-  mistral  - Mistral AI API
-  together - Together AI
-  cohere   - Cohere API (OpenAI-compatible endpoint)
-  huggingface - HuggingFace Inference API (OpenAI-compatible)
-
-All OpenAI-compatible providers use the `openai` SDK with a custom base_url.
-Anthropic uses its own SDK.
+Which services there are is written in llm/catalogue.py. All but Anthropic speak the OpenAI way; Ollama is also asked directly,
+because only so an answer can be watched while it is written and be held to a schema.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
-import platform
 import random
-import subprocess
-import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Generator, Iterable
 
-import psutil
 import requests
+
+from llm.catalogue import (MOVED, PROVIDER_CAPABILITIES, PROVIDER_CATALOGUE, RETIRED, get_capability, is_paid_provider,  # noqa: F401
+                           provider_needs_key)
 
 _DEFAULT_TIMEOUT = 120  # seconds per LLM call for hosted providers (local models get far more: see timeout_for)
 _LOCAL_TIMEOUT = 900  # a local model writes 8-40 tokens a second; a 4000-token answer needs minutes
@@ -39,171 +24,6 @@ _LOCAL_PROVIDERS = ("ollama", "lmstudio")
 _MAX_RETRIES = 3
 _RETRY_BASE_DELAY = 2.0  # base seconds for exponential backoff
 _TRANSIENT_ERROR_TYPES = ("rate_limit", "timeout", "provider_down")
-
-# ─── Provider catalogue ───────────────────────────────────────────────────────
-
-PROVIDER_CATALOGUE: dict[str, dict] = {
-    "ollama": {
-        "label": "Ollama (Local / Free)",
-        "type": "openai_compat",
-        "base_url": "http://localhost:11434/v1",
-        "default_api_key": "ollama",
-        "default_models": ["llama3.2:3b", "llama3.1:8b", "llama3.3:70b", "mistral", "phi3:mini", "phi3:medium", "gemma2:9b", "qwen2.5:7b"],
-        "setup_hint": "Install Ollama from https://ollama.com then run: ollama pull <model>",
-        "needs_key": False,
-    },
-    "lmstudio": {
-        "label": "LM Studio (Local / Free)",
-        "type": "openai_compat",
-        "base_url": "http://localhost:1234/v1",
-        "default_api_key": "lm-studio",
-        "default_models": [],  # dynamic
-        "setup_hint": "Install LM Studio, load a model, and start the local server.",
-        "needs_key": False,
-    },
-    "openai": {
-        "label": "OpenAI (api.openai.com)",
-        "type": "openai_compat",
-        "base_url": "https://api.openai.com/v1",
-        "default_api_key": None,
-        "default_models": ["gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-4o-mini", "o3-mini"],
-        "setup_hint": "Provide your OpenAI API key from platform.openai.com",
-        "needs_key": True,
-    },
-    "github": {
-        "label": "GitHub Models (Free with PAT)",
-        "type": "openai_compat",
-        "base_url": "https://models.inference.ai.azure.com",
-        "default_api_key": None,
-        "default_models": [
-            "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
-            "o4-mini", "o3-mini",
-            "Meta-Llama-3.1-405B-Instruct",
-            "Meta-Llama-3.1-70B-Instruct",
-            "Mistral-large-2411",
-            "Phi-4",
-            "DeepSeek-R1",
-        ],
-        "setup_hint": "Create a GitHub Personal Access Token at github.com/settings/tokens with no special scopes needed.",
-        "needs_key": True,
-    },
-    "anthropic": {
-        "label": "Anthropic Claude",
-        "type": "anthropic",
-        "base_url": "https://api.anthropic.com",
-        "default_api_key": None,
-        "default_models": ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022", "claude-3-5-sonnet-20241022"],
-        "setup_hint": "Create an API key at console.anthropic.com",
-        "needs_key": True,
-    },
-    "groq": {
-        "label": "Groq (Fast / Free tier)",
-        "type": "openai_compat",
-        "base_url": "https://api.groq.com/openai/v1",
-        "default_api_key": None,
-        "default_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"],
-        "setup_hint": "Get a free API key at console.groq.com",
-        "needs_key": True,
-    },
-    "mistral": {
-        "label": "Mistral AI",
-        "type": "openai_compat",
-        "base_url": "https://api.mistral.ai/v1",
-        "default_api_key": None,
-        "default_models": ["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
-        "setup_hint": "Get an API key at console.mistral.ai",
-        "needs_key": True,
-    },
-    "together": {
-        "label": "Together AI (Free tier)",
-        "type": "openai_compat",
-        "base_url": "https://api.together.xyz/v1",
-        "default_api_key": None,
-        "default_models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "meta-llama/Llama-3.1-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"],
-        "setup_hint": "Get an API key at api.together.ai",
-        "needs_key": True,
-    },
-    "huggingface": {
-        "label": "HuggingFace Inference",
-        "type": "openai_compat",
-        "base_url": "https://api-inference.huggingface.co/v1",
-        "default_api_key": None,
-        "default_models": ["meta-llama/Llama-3.3-70B-Instruct", "meta-llama/Llama-3.1-8B-Instruct", "Qwen/Qwen2.5-72B-Instruct", "mistralai/Mistral-7B-Instruct-v0.3"],
-        "setup_hint": "Get a free HuggingFace token at huggingface.co/settings/tokens",
-        "needs_key": True,
-    },
-}
-
-
-# ─── Provider capabilities ────────────────────────────────────────────────────
-
-PROVIDER_CAPABILITIES: dict[str, dict] = {
-    "ollama":      {"streaming": True,  "context_window": 8192,   "json_mode": True,  "cost_per_1k_input": 0.0,    "cost_per_1k_output": 0.0},
-    "lmstudio":    {"streaming": True,  "context_window": 8192,   "json_mode": True,  "cost_per_1k_input": 0.0,    "cost_per_1k_output": 0.0},
-    "openai":      {"streaming": True,  "context_window": 128000, "json_mode": True,  "cost_per_1k_input": 0.005,  "cost_per_1k_output": 0.015},
-    "github":      {"streaming": True,  "context_window": 128000, "json_mode": True,  "cost_per_1k_input": 0.0,    "cost_per_1k_output": 0.0},
-    "anthropic":   {"streaming": True,  "context_window": 200000, "json_mode": False, "cost_per_1k_input": 0.003,  "cost_per_1k_output": 0.015},
-    "groq":        {"streaming": True,  "context_window": 32768,  "json_mode": True,  "cost_per_1k_input": 0.0,    "cost_per_1k_output": 0.0},
-    "mistral":     {"streaming": True,  "context_window": 32768,  "json_mode": True,  "cost_per_1k_input": 0.002,  "cost_per_1k_output": 0.006},
-    "together":    {"streaming": True,  "context_window": 32768,  "json_mode": True,  "cost_per_1k_input": 0.0008, "cost_per_1k_output": 0.0008},
-    "huggingface": {"streaming": True,  "context_window": 8192,   "json_mode": False, "cost_per_1k_input": 0.0,    "cost_per_1k_output": 0.0},
-}
-
-
-def get_capability(provider: str, key: str, default=None):
-    """Look up a single capability for a provider."""
-    return PROVIDER_CAPABILITIES.get(provider, {}).get(key, default)
-
-
-def is_paid_provider(provider: str) -> bool:
-    """Return True if the provider has non-zero cost."""
-    caps = PROVIDER_CAPABILITIES.get(provider, {})
-    return caps.get("cost_per_1k_input", 0) > 0 or caps.get("cost_per_1k_output", 0) > 0
-
-
-def provider_needs_key(provider: str) -> bool:
-    """Return True if the provider requires an API key."""
-    return provider not in ("ollama", "lmstudio")
-
-
-# ─── Hardware check ───────────────────────────────────────────────────────────
-
-def check_hardware() -> dict:
-    ram_gb = round(psutil.virtual_memory().total / 1024 ** 3, 1)
-    gpu_vram_gb = 0.0
-    gpu_name = "None"
-    try:
-        import torch
-        if torch.cuda.is_available():
-            props = torch.cuda.get_device_properties(0)
-            gpu_vram_gb = round(props.total_memory / 1024 ** 3, 1)
-            gpu_name = props.name
-    except Exception:
-        pass
-
-    def rec_model():
-        if gpu_vram_gb >= 24:
-            return "llama3.3:70b", "Full 70B model on GPU"
-        if gpu_vram_gb >= 12:
-            return "llama3.1:8b", "8B on GPU"
-        if gpu_vram_gb >= 6:
-            return "phi3:medium", "Phi-3 medium on GPU"
-        if ram_gb >= 32:
-            return "llama3.2:3b", "3B on CPU RAM"
-        if ram_gb >= 16:
-            return "phi3:mini", "Phi-3 mini on CPU"
-        return "phi3:mini", "Phi-3 mini (minimum viable)"
-
-    model, reason = rec_model()
-    return {
-        "ram_gb": ram_gb,
-        "gpu_vram_gb": gpu_vram_gb,
-        "gpu_name": gpu_name,
-        "recommended_model": model,
-        "recommendation_reason": reason,
-        "ollama_available": _ollama_available(),
-    }
-
 
 def is_llm_error(text) -> bool:
     """chat() reports failures as text (for the many callers that show it); this tells a failure from an answer."""
@@ -233,40 +53,12 @@ def timeout_for(provider: str) -> int:
     return local if provider in _LOCAL_PROVIDERS else _DEFAULT_TIMEOUT
 
 
-def _ollama_available(host: str = "") -> bool:
-    try:
-        r = requests.get(ollama_host(host) + "/api/tags", timeout=3)
-        return r.status_code == 200
-    except Exception:
-        return False
-
-
 def list_ollama_models(host: str = "") -> list[str]:
     try:
         r = requests.get(ollama_host(host) + "/api/tags", timeout=5)
-        data = r.json()
-        return [m["name"] for m in data.get("models", [])]
+        return [m["name"] for m in r.json().get("models", [])]
     except Exception:
         return []
-
-
-def pull_ollama_model(model: str, host: str = "") -> bool:
-    try:
-        r = requests.post(ollama_host(host) + "/api/pull", json={"name": model}, timeout=3600, stream=True)
-        if r.status_code != 200:
-            return False
-        last = {}
-        for line in r.iter_lines():  # the pull is only done when the stream says so
-            if line:
-                try:
-                    last = json.loads(line)
-                except ValueError:
-                    continue
-                if last.get("error"):
-                    return False
-        return last.get("status") == "success"
-    except Exception:
-        return False
 
 
 # ─── LLM Client ───────────────────────────────────────────────────────────────
@@ -288,6 +80,7 @@ def _resolve_config(cfg: LLMConfig) -> tuple[str, str, str]:
     cat = PROVIDER_CATALOGUE.get(cfg.provider, {})
     ptype = cat.get("type", "openai_compat")
     base_url = cfg.base_url or cat.get("base_url", "")
+    base_url = MOVED.get(base_url.rstrip("/"), base_url)
     api_key = cfg.api_key or cat.get("default_api_key") or ""
     return ptype, base_url, api_key
 
@@ -298,7 +91,7 @@ def classify_error(exc: Exception) -> tuple[str, str]:
     """
     msg = str(exc).lower()
     if any(k in msg for k in ("401", "unauthorized", "invalid.*key", "authentication", "api key")):
-        return "auth_error", "Authentication failed. Check your API key in Settings or LLM Setup Wizard."
+        return "auth_error", "Authentication failed. Check the key under AI model."
     if any(k in msg for k in ("429", "rate limit", "rate_limit", "too many requests", "quota")):
         return "rate_limit", "Rate limit reached. Wait a moment or switch to a different provider."
     if any(k in msg for k in ("timeout", "timed out", "read timeout")):
@@ -306,7 +99,7 @@ def classify_error(exc: Exception) -> tuple[str, str]:
     if any(k in msg for k in ("connection", "connect", "network", "dns", "resolve", "unreachable")):
         return "network", "Network error. Check your internet connection and provider URL."
     if any(k in msg for k in ("model", "not found", "does not exist", "invalid model", "no such model")):
-        return "bad_model", "Model not found. Check the model name in Settings."
+        return "bad_model", "Model not found. Choose one under AI model."
     if any(k in msg for k in ("500", "502", "503", "server error", "internal error")):
         return "provider_down", "Provider server error. Try again later or switch providers."
     return "unknown", f"LLM error: {exc}"
@@ -315,6 +108,8 @@ def classify_error(exc: Exception) -> tuple[str, str]:
 def chat(cfg: LLMConfig, messages: list[dict], stream: bool = False,
          timeout: int | None = None, retries: int = _MAX_RETRIES) -> str | Generator:
     """One model call. Failures come back as text starting with "[LLM ERROR]" (see is_llm_error), never raised."""
+    if cfg.provider in RETIRED:
+        return f"[LLM ERROR] (bad_model) {RETIRED[cfg.provider]}"
     ptype, base_url, api_key = _resolve_config(cfg)
     local = cfg.provider in _LOCAL_PROVIDERS
     timeout = max(int(timeout or 0), timeout_for(cfg.provider))
@@ -469,6 +264,129 @@ def _ollama_chat(cfg: LLMConfig, base_url: str, messages: list[dict], stream: bo
         except Exception:
             pass
         return f"[LLM ERROR] ({error_type}) {user_msg}"
+
+
+class ModelError(RuntimeError):
+    """The model did not answer. fatal: asking again will not help (no connection, wrong key, no such model)."""
+
+    def __init__(self, text: str):
+        super().__init__(text.replace("[LLM ERROR]", "").strip() or "no answer")
+        self.fatal = _extract_error_type(text) in ("auth_error", "network", "bad_model") or text.startswith("[ERROR]")
+
+
+def quiet_thinking(model: str) -> dict:
+    """Reasoning models spend their whole answer on thinking when they fill in a form: ask for little or none of it."""
+    m = model.lower()
+    if "gpt-oss" in m:
+        return {"think": "low"}
+    return {"think": False} if any(x in m for x in ("qwen3", "deepseek-r1", "deepseek-v3.1", "magistral")) else {}
+
+
+def _looping(tail: str) -> bool:
+    """The last words came again and again right before: the answer will not end by itself."""
+    end = tail[-60:]
+    return len(tail) > 900 and len(end.strip()) > 20 and tail[-900:].count(end) >= 5
+
+
+def _ollama_stream(cfg: LLMConfig, base_url: str, messages: list[dict], schema: dict | None) -> str:
+    """One answer, watched while it is written: small models that are held to a schema sometimes write blanks without
+    end, and that is stopped at once instead of after minutes."""
+    try:
+        from core.database import get_setting
+        num_ctx = int(get_setting("llm_num_ctx", 16384) or 16384)
+    except Exception:
+        num_ctx = 16384
+    think = quiet_thinking(cfg.model)
+    body = {"model": cfg.model, "messages": messages, "stream": True, **think,
+            "options": {"temperature": cfg.temperature, "num_predict": cfg.max_tokens + (1500 if think.get("think") else 0), "num_ctx": num_ctx}}
+    if schema:
+        body["format"] = schema
+    out, blanks = [], 0
+    try:
+        with requests.post(ollama_host(base_url) + "/api/chat", json=body, timeout=(10, timeout_for("ollama")), stream=True) as r:
+            if r.status_code == 404:
+                raise ModelError(f"[LLM ERROR] (bad_model) {cfg.model} is not installed on {ollama_host(base_url)}")
+            r.raise_for_status()
+            for line in r.iter_lines():
+                d = json.loads(line) if line else {}
+                if d.get("error"):
+                    raise RuntimeError(d["error"])
+                t = (d.get("message") or {}).get("content", "")
+                out.append(t)
+                blanks = 0 if t.strip() else blanks + len(t)
+                if schema and blanks > 120:
+                    raise ValueError("the model wrote only blanks")
+                if len(out) % 64 == 0 and _looping("".join(out[-1200:])):
+                    raise ValueError("the model repeated itself without end")
+                if d.get("done"):
+                    if d.get("done_reason") == "length" and schema:
+                        raise ValueError("the answer was cut off")
+                    break
+    except (ModelError, ValueError):
+        raise
+    except Exception as e:  # noqa: BLE001
+        kind, msg = classify_error(e)
+        raise ModelError(f"[LLM ERROR] ({kind}) {msg}") from e
+    return "".join(out)
+
+
+def _compat_json(cfg: LLMConfig, base_url: str, api_key: str, messages: list[dict], schema: dict) -> str:
+    """OpenAI-style services differ in what they accept: a schema, plain JSON mode, or neither."""
+    from openai import BadRequestError, OpenAI, UnprocessableEntityError
+    client = OpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout_for(cfg.provider), max_retries=2)
+    for form in ({"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}, {"type": "json_object"}, None):
+        try:
+            r = client.chat.completions.create(model=cfg.model, messages=messages, temperature=cfg.temperature, max_tokens=cfg.max_tokens,
+                                               **({"response_format": form} if form else {}))
+            return r.choices[0].message.content or ""
+        except (BadRequestError, UnprocessableEntityError) as e:
+            if form is None:
+                kind, msg = classify_error(e)
+                raise ModelError(f"[LLM ERROR] ({kind}) {msg}") from e
+        except Exception as e:  # noqa: BLE001
+            kind, msg = classify_error(e)
+            raise ModelError(f"[LLM ERROR] ({kind}) {msg}") from e
+    return ""
+
+
+def complete_text(cfg: LLMConfig, system: str, user: str, max_tokens: int, temperature: float = 0.6) -> str:
+    """One answer as text. Raises ModelError when there is none."""
+    c = replace(cfg, system_prompt=system, max_tokens=max_tokens, temperature=temperature)
+    if c.provider == "ollama":
+        return _ollama_stream(c, _resolve_config(c)[1], [{"role": "system", "content": system}, {"role": "user", "content": user}], None)
+    r = chat(c, [{"role": "user", "content": user}])
+    if is_llm_error(r):
+        raise ModelError(str(r).strip())
+    return str(r)
+
+
+def complete_json(cfg: LLMConfig, system: str, user: str, schema: dict, max_tokens: int, temperature: float = 0.6) -> dict:
+    """One answer that follows a JSON schema, as a dict. Services that cannot be held to a schema get it in the prompt."""
+    if cfg.provider in RETIRED:
+        raise ModelError(f"[LLM ERROR] (bad_model) {RETIRED[cfg.provider]}")
+    c = replace(cfg, system_prompt=system, max_tokens=max_tokens, temperature=temperature)
+    ptype, base_url, api_key = _resolve_config(c)
+    if c.provider == "ollama":
+        raw = _ollama_stream(c, base_url, [{"role": "system", "content": system}, {"role": "user", "content": user}], schema)
+    else:
+        user += "\n\nAnswer with one JSON object that follows this JSON schema, and nothing else:\n" + json.dumps(schema)
+        if ptype == "anthropic":
+            raw = chat(c, [{"role": "user", "content": user}])
+            if is_llm_error(raw):
+                raise ModelError(str(raw).strip())
+        else:
+            raw = _compat_json(c, base_url, api_key, [{"role": "system", "content": system}, {"role": "user", "content": user}], schema)
+    try:
+        out = json.loads(raw)
+    except ValueError:
+        from llm.professor_base import ProfessorBaseMixin
+        fixed = ProfessorBaseMixin.repair_json(raw)
+        if not fixed:
+            raise ValueError("the model's answer was not valid JSON")
+        out = json.loads(fixed)
+    if not isinstance(out, dict):
+        raise ValueError("the model's answer was not a JSON object")
+    return out
 
 
 def simple_complete(

@@ -313,6 +313,22 @@ class TestAchievements:
         achievements = db.get_achievements()
         assert len(achievements) > 0
 
+    def test_a_badge_is_given_for_what_it_says(self):
+        def have():
+            return {a["id"] for a in db.get_all_achievements() if a["unlocked_at"]}
+        db.upsert_course("bd", "Badges", "", 1, {})
+        db.upsert_module("bdm", "bd", "M", 0, {})
+        for i in (1, 2, 3):
+            db.upsert_lecture(f"bd{i}", "bdm", "bd", f"L{i}", 10, i, {})
+        assert not have() & {"first_lecture", "speed_reader"}
+        db.set_progress("bd1", "completed", watch_time_s=30)
+        assert "first_lecture" in have() and "speed_reader" not in have()
+        db.set_progress("bd2", "in_progress", watch_time_s=900)
+        db.set_progress("bd2", "completed", watch_time_s=900)
+        assert "speed_reader" not in have()
+        db.set_progress("bd3", "completed", watch_time_s=900)
+        assert "speed_reader" in have()
+
     def test_get_all_achievements_alias(self):
         a = db.get_all_achievements()
         assert isinstance(a, list)

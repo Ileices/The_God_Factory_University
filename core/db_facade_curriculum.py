@@ -112,6 +112,8 @@ def make_curriculum_facade(*,
             con.execute("DELETE FROM modules WHERE course_id=?", (course_id,))
             con.execute("UPDATE courses SET parent_course_id=NULL WHERE parent_course_id=?", (course_id,))
             con.execute("DELETE FROM courses WHERE id=?", (course_id,))
+        from core.course_desk import forget
+        forget(course_id)
 
     def get_child_courses(parent_id: str) -> list[dict]:
         return get_child_courses_raw(parent_id, tx)

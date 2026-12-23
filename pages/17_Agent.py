@@ -1,11 +1,6 @@
-"""
-Agent Dashboard — Configure, launch, and monitor the autonomous agent.
-"""
+"""Agent: give the University a task in words; it works on it step by step with the University's own tools."""
 
-import json
 import sys
-import time
-import threading
 from pathlib import Path
 
 import streamlit as st
@@ -13,250 +8,108 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from academics.reader import data_html
 from core.database import get_setting
-from core.ui_mode import require_ui_mode
-from ui.theme import inject_theme, gf_header, section_divider, help_button
-from llm.agent import (
-    create_job, list_jobs, load_job, delete_job, run_agent, save_job,
-    AgentMode, ReviewMode, AgentJob,
-)
+from llm import agent
 from llm.tools import list_tools
+from ui.theme import gf_header, help_button, inject_theme, section_divider
 
 inject_theme()
-require_ui_mode(("builder", "operator"), "Agent Dashboard")
-gf_header("Agent Dashboard", "Autonomous task execution engine")
+gf_header("Agent", "Give the University a task in your own words. It uses the same tools as the pages.")
 help_button("agent-dashboard")
 
-# ─── Session state init ──────────────────────────────────────────────────────
-if "agent_running" not in st.session_state:
-    st.session_state.agent_running = False
-if "agent_current_job_id" not in st.session_state:
-    st.session_state.agent_current_job_id = None
-if "agent_stop_flag" not in st.session_state:
-    st.session_state.agent_stop_flag = False
-if "agent_log" not in st.session_state:
-    st.session_state.agent_log = []
+STATE = {"completed": "finished", "failed": "failed", "running": "was interrupted", "paused": "stopped", "pending": "not started"}
+ACTION = {"think": "thought", "tool_call": "used", "tool_result": "result of", "error": "error", "done": "finished"}
+tools = list_tools()
 
-# ─── Sidebar: Configuration ──────────────────────────────────────────────────
-with st.sidebar:
-    section_divider("Agent Config")
-
-    agent_mode = st.selectbox(
-        "Execution Mode",
-        ["bounded", "unlimited"],
-        help="Bounded: stops after N steps. Unlimited: runs until complete.",
-    )
-    max_steps = st.slider("Max Steps (bounded)", 5, 200, 20, disabled=(agent_mode == "unlimited"))
-    review_mode = st.selectbox(
-        "Review Mode",
-        ["auto", "review"],
-        help="Auto: commits immediately. Review: queues drafts for approval.",
-    )
-    rate_limit = st.slider("Rate Limit (seconds)", 0.0, 10.0, 1.0, 0.5)
-
-    # Tool category selection
-    st.markdown("**Tool Categories**")
-    all_cat = sorted(set(t.category for t in list_tools()))
-    selected_cats = []
-    for cat in all_cat:
-        if st.checkbox(cat.title(), value=True, key=f"cat_{cat}"):
-            selected_cats.append(cat)
-
-    provider = get_setting("llm_provider", "ollama")
-    model = get_setting("llm_model", "llama3")
-    st.caption(f"Provider: {provider} | Model: {model}")
-
-
-# ─── New Task ─────────────────────────────────────────────────────────────────
-section_divider("New Task")
-
-task_input = st.text_area(
-    "Task Description",
-    placeholder="e.g. Create a full 10-module course on Quantum Computing with quizzes and assignments.",
-    height=100,
-)
-
-col_start, col_stop = st.columns(2)
-
-with col_start:
-    if st.button("[>] Launch Agent", disabled=st.session_state.agent_running, use_container_width=True):
-        if not task_input.strip():
-            st.warning("Enter a task description first.")
-        elif not selected_cats:
-            st.warning("Select at least one tool category.")
+with st.form("agent_new"):
+    task = st.text_area("Task", height=100, placeholder="For example: look at my course on networks, repair what the audit finds, add two sections on subnets with worked examples, then make the videos.")
+    with st.expander("How it works"):
+        steps = st.slider("Stop after this many steps", 5, 200, 30)
+        careful = st.toggle("Ask me before it changes something important", value=False)
+        kinds = st.multiselect("Tools it may use", sorted({t.category for t in tools}), default=sorted({t.category for t in tools}))
+        st.caption(f"Model: {get_setting('llm_model', '')} ({get_setting('llm_provider', 'ollama')}). Change it under AI model.")
+    if st.form_submit_button("Start", type="primary", use_container_width=True):
+        if not task.strip() or not kinds:
+            st.warning("Write a task and leave it at least one kind of tool.")
         else:
-            job = create_job(
-                task=task_input.strip(),
-                mode=agent_mode,
-                max_steps=max_steps,
-                review=review_mode,
-                categories=selected_cats,
-            )
-            job.config.rate_limit_delay = rate_limit
-            save_job(job)
-            st.session_state.agent_current_job_id = job.job_id
-            st.session_state.agent_stop_flag = False
-            st.session_state.agent_running = True
-            st.session_state.agent_log = []
-            st.rerun()
-
-with col_stop:
-    if st.button("[X] Stop Agent", disabled=not st.session_state.agent_running, use_container_width=True):
-        st.session_state.agent_stop_flag = True
-        st.session_state.agent_running = False
-        st.info("Stop signal sent — agent will halt after the current step.")
+            job = agent.create_job(task.strip(), max_steps=steps, review="review" if careful else "auto", categories=kinds)
+            agent.launch(job.job_id)
+            st.session_state["agent_job"] = job.job_id
 
 
-# ─── Active job execution ────────────────────────────────────────────────────
-if st.session_state.agent_running and st.session_state.agent_current_job_id:
-    job = load_job(st.session_state.agent_current_job_id)
-    if job and job.status in ("pending", "running", "paused"):
-        section_divider("Executing")
-        progress_bar = st.progress(0)
-        status_text = st.empty()
-        log_area = st.empty()
-
-        def _progress(j: AgentJob):
-            """Called after each agent step."""
-            step_count = len(j.steps)
-            limit = j.config.max_steps if j.config.mode == AgentMode.BOUNDED else 100
-            pct = min(step_count / max(limit, 1), 1.0)
-            st.session_state.agent_log = [
-                f"Step {s.step_num}: [{s.action}] {s.content[:120]}"
-                for s in j.steps[-20:]
-            ]
-
-        def _should_stop() -> bool:
-            return st.session_state.agent_stop_flag
-
-        status_text.markdown("**Agent running…** Press Stop to halt after the current step.")
-
-        try:
-            result_job = run_agent(job, progress_callback=_progress, stop_flag=_should_stop)
-            st.session_state.agent_running = False
-
-            if result_job.status == "completed":
-                st.success(f"Task completed in {len(result_job.steps)} steps.")
-            elif result_job.status == "failed":
-                st.error(f"Agent failed: {result_job.error}")
-            else:
-                st.info(f"Agent stopped — status: {result_job.status}")
-
-        except Exception as e:
-            st.session_state.agent_running = False
-            st.error(f"Agent crash: {e}")
-
-        # Show final log
-        if st.session_state.agent_log:
-            with st.expander("Agent Log", expanded=True):
-                for line in st.session_state.agent_log:
-                    st.text(line)
+def step_line(s) -> str:
+    first = next((ln.strip() for ln in str(s.content).splitlines() if ln.strip()), "")
+    return f"{s.step_num + 1}. {ACTION.get(s.action, s.action)} {s.tool_name}".rstrip() + (f": {first[:160]}" if s.action in ("think", "error", "done") else "")
 
 
-# ─── Draft Queue (review mode) ───────────────────────────────────────────────
-if st.session_state.agent_current_job_id:
-    job = load_job(st.session_state.agent_current_job_id)
-    if job and job.draft_queue:
-        section_divider("Draft Queue — Review Required")
-        for i, draft in enumerate(job.draft_queue):
-            with st.expander(f"Draft {i+1}: {draft.get('tool', 'unknown')} — {draft.get('description', '')[:80]}"):
-                st.json(draft)
-                c1, c2 = st.columns(2)
-                with c1:
-                    if st.button("[OK] Approve", key=f"approve_{i}"):
-                        # Execute the queued tool call
-                        from llm.tools import call_tool
-                        result = call_tool(draft["tool"], draft.get("args", {}))
-                        job.draft_queue.pop(i)
-                        job.steps.append(
-                            __import__("llm.agent", fromlist=["AgentStep"]).AgentStep(
-                                step_num=len(job.steps) + 1,
-                                action="tool_result",
-                                content=f"Approved: {draft['tool']}",
-                                tool_name=draft["tool"],
-                                tool_result=result,
-                            )
-                        )
-                        save_job(job)
-                        st.rerun()
-                with c2:
-                    if st.button("[X] Reject", key=f"reject_{i}"):
-                        job.draft_queue.pop(i)
-                        save_job(job)
-                        st.rerun()
+@st.fragment(run_every=2)
+def follow(job_id: str) -> None:
+    job, on = agent.load_job(job_id), agent.running(job_id)
+    if not job:
+        return
+    if st.session_state.get("agent_on") and not on:
+        st.session_state["agent_on"] = False
+        st.rerun(scope="app")
+    st.session_state["agent_on"] = on
+    st.markdown(f"**{job.config.task_description}**")
+    a, b = st.columns([4, 1])
+    a.caption(("Working on it. " if on else f"It {STATE.get(job.status, job.status)}. ".replace("It finished", "Finished").replace("It failed", "Failed").replace("It stopped", "Stopped")) + f"{len(job.steps)} steps.")
+    if on and b.button("Stop", key="agent_stop", use_container_width=True, help="Stops after the step it is doing."):
+        agent.halt(job_id)
+    if not on and job.status != "completed" and b.button("Continue", key="agent_more", use_container_width=True):
+        agent.launch(job_id)
+        st.rerun(scope="fragment")
+    if job.error and not on:
+        (st.info if job.status == "paused" else st.error)(job.error.splitlines()[0][:400])
+    for s in job.steps[-12:]:
+        st.caption(step_line(s))
 
 
-# ─── Job History ──────────────────────────────────────────────────────────────
-section_divider("Job History")
+current = st.session_state.get("agent_job")
+if current:
+    section_divider("This task")
+    follow(current)
+    job = agent.load_job(current)
+    for i, d in enumerate(job.draft_queue if job else []):
+        with st.container(border=True):
+            st.markdown(f"**It wants to use {d.get('tool')}**")
+            st.html(data_html(d.get("args") or {}))
+            a, b = st.columns(2)
+            if a.button("Yes, do it", key=f"yes_{current}_{i}", use_container_width=True):
+                agent.decide(current, i, True)
+                st.rerun()
+            if b.button("No", key=f"no_{current}_{i}", use_container_width=True):
+                agent.decide(current, i, False)
+                st.rerun()
+
+section_divider("Earlier tasks")
 help_button("agent-job-history")
-jobs = list_jobs()
+jobs = {j["job_id"]: j for j in agent.list_jobs()}
 if not jobs:
-    st.info("No agent jobs yet. Launch a task above to get started.")
+    st.caption("None yet.")
 else:
-    for j in jobs:
-        status_emoji = {
-            "completed": "[OK]",
-            "failed": "[!!]",
-            "running": "[..]",
-            "paused": "[||]",
-            "pending": "[~~]",
-        }.get(j["status"], "[??]")
+    pick = st.selectbox("Task", list(jobs), format_func=lambda i: f"{jobs[i].get('task', '')[:90]} ({'working' if agent.running(i) else STATE.get(jobs[i]['status'], jobs[i]['status'])}, {jobs[i].get('steps', 0)} steps)")
+    a, b = st.columns(2)
+    if a.button("Open it", use_container_width=True, disabled=pick == current):
+        st.session_state["agent_job"] = pick
+        st.rerun()
+    if b.button("Remove it from the list", use_container_width=True, disabled=agent.running(pick)):
+        agent.delete_job(pick)
+        if pick == current:
+            st.session_state.pop("agent_job")
+        st.rerun()
+    full = agent.load_job(pick)
+    with st.expander("Everything it did"):
+        for s in full.steps if full else []:
+            st.markdown(f"**{step_line(s)}**")
+            if s.tool_args:
+                st.html(data_html(s.tool_args))
+            if s.action == "tool_result":
+                st.html(data_html(s.tool_result))
 
-        col1, col2, col3 = st.columns([4, 1, 1])
-        with col1:
-            task_preview = j.get("task", "")[:80]
-            st.markdown(f"{status_emoji} **{j['job_id'][:8]}** — {task_preview}")
-        with col2:
-            st.caption(f"{j.get('steps', 0)} steps")
-        with col3:
-            if st.button("[?]", key=f"view_{j['job_id']}", help="View details"):
-                st.session_state[f"expand_{j['job_id']}"] = True
-
-        if st.session_state.get(f"expand_{j['job_id']}"):
-            full_job = load_job(j["job_id"])
-            if full_job:
-                with st.expander(f"Job {j['job_id'][:8]} Details", expanded=True):
-                    st.markdown(f"**Task:** {full_job.config.task_description}")
-                    st.markdown(f"**Mode:** {full_job.config.mode.value} | **Review:** {full_job.config.review_mode.value}")
-                    st.markdown(f"**Status:** {full_job.status} | **Steps:** {len(full_job.steps)}")
-                    if full_job.error:
-                        st.error(full_job.error)
-
-                    # Step log
-                    st.markdown("**Step Log:**")
-                    for step in full_job.steps[-30:]:
-                        icon = {"think": "[T]", "tool_call": "[C]", "tool_result": "[R]", "error": "[!]", "done": "[OK]"}.get(step.action, "-")
-                        line = f"{icon} **Step {step.step_num}** [{step.action}]"
-                        if step.tool_name:
-                            line += f" `{step.tool_name}`"
-                        st.markdown(line)
-                        st.caption(step.content[:200])
-
-                    # Resume / Delete buttons
-                    rc1, rc2 = st.columns(2)
-                    with rc1:
-                        if full_job.status in ("paused", "failed") and st.button("[>] Resume", key=f"resume_{j['job_id']}"):
-                            st.session_state.agent_current_job_id = j["job_id"]
-                            st.session_state.agent_running = True
-                            st.session_state.agent_stop_flag = False
-                            full_job.status = "pending"
-                            save_job(full_job)
-                            st.rerun()
-                    with rc2:
-                        if st.button("[DEL] Delete", key=f"del_{j['job_id']}"):
-                            delete_job(j["job_id"])
-                            st.session_state.pop(f"expand_{j['job_id']}", None)
-                            st.rerun()
-
-
-# ─── Available Tools Reference ────────────────────────────────────────────────
-section_divider("Available Tools")
+section_divider("What it can use")
 help_button("agent-tools")
-with st.expander("Tool Reference"):
-    tools = list_tools()
-    for cat in sorted(set(t.category for t in tools)):
-        st.markdown(f"### {cat.title()}")
-        cat_tools = [t for t in tools if t.category == cat]
-        for t in cat_tools:
-            review_tag = " [LOCKED]" if t.requires_review else ""
-            st.markdown(f"- **{t.name}**{review_tag}: {t.description[:100]}")
+for kind in sorted({t.category for t in tools}):
+    with st.expander(kind.title()):
+        st.markdown("\n".join(f"- **{t.name}**: {t.description}" for t in tools if t.category == kind))

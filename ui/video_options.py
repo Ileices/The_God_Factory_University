@@ -1,4 +1,4 @@
-"""The video options every page shares (Lecture Studio, Batch Render), and the transcript shown under a video."""
+"""The video options every page shares (Lectures, Videos, Settings), and the transcript shown under a video."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,6 @@ import streamlit as st
 
 from core.database import get_setting, save_setting
 
-AUTO = "Auto (priority order)"
 CAPTIONS = {"burned": "On the video", "file": "As a separate file only", "off": "No captions"}
 SIZES = {"854x480": "480p, fastest", "1280x720": "720p", "1920x1080": "1080p, slowest"}
 
@@ -33,18 +32,9 @@ def render_video_options(key: str) -> dict:
     with b:
         transitions = st.toggle("Dissolve between slides", value=bool(cur.get("transitions", True)), key=f"{key}_transitions")
         brand = st.toggle("Show the University's name", value=bool(cur.get("watermark", True)), key=f"{key}_brand")
-        pictures = st.toggle("AI pictures behind the slides", value=bool(cur.get("ai_backgrounds", True)), key=f"{key}_ai",
-                             help="Asks an image service (or ComfyUI) for a picture per scene. Slides with code, comparisons or diagrams stay plain, so they are readable.")
-        provider = cur.get("preferred_image_provider", AUTO)
-        if pictures:
-            names = [AUTO]
-            try:
-                from media.diffusion.free_tier_cycler import get_all_providers
-                names += [p["name"] for p in get_all_providers()]
-            except Exception:  # noqa: BLE001 - the option list is a help, not a need
-                pass
-            provider = st.selectbox("Picture service", names, index=names.index(provider) if provider in names else 0, key=f"{key}_provider")
-    new = {"captions": captions, "transitions": transitions, "watermark": brand, "music": music, "ai_backgrounds": pictures, "preferred_image_provider": provider}
+        pictures = st.toggle("Pictures of real things", value=bool(cur.get("ai_backgrounds", True)), key=f"{key}_ai",
+                             help="Where a lecture talks about something one can see, its slide shows a photograph. Off: slides with words and drawings only. Where pictures come from is set under All courses, Pictures and voices.")
+    new = {"captions": captions, "transitions": transitions, "watermark": brand, "music": music, "ai_backgrounds": pictures}
     if any(cur.get(k) != v for k, v in new.items()):
         save_setting("vfx_config", json.dumps({**cur, **new}))
     if new_size != size:

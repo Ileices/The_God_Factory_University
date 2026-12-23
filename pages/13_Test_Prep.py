@@ -1,171 +1,93 @@
-"""
-Standardized Test Prep — GED / SAT / ACT / GRE practice with timed mode.
-"""
+"""Test practice: GED, SAT, ACT and GRE, at the pace of the real test."""
+from __future__ import annotations
 
-import sys
 import json
+import sys
 import time
 from pathlib import Path
 
 import streamlit as st
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.database import add_xp, tx
-from core.ui_mode import require_ui_mode
 from core import test_prep
-from ui.theme import inject_theme, gf_header, section_divider, stat_card, help_button
+from core.database import add_xp, tx
+from ui import sitting
+from ui.theme import gf_header, help_button, inject_theme
 
 inject_theme()
-require_ui_mode(("operator",), "Test Prep")
-gf_header("Test Prep", "Practice standardized tests with adaptive scoring.")
+gf_header("Test practice", "Questions of the kind the test asks, at its pace, with the reasons afterwards.")
 help_button("test-prep")
-st.warning("Prototype status: current practice items are placeholder content. Timing and score reports are useful for workflow testing, not real exam benchmarking.")
 
-# ─── Test Selection ───────────────────────────────────────────────────────────
-section_divider("Select Test")
 
-tests = test_prep.get_test_names()
-sel_test = st.selectbox("Test", tests)
-sections = test_prep.get_sections(sel_test)
-sel_section = st.selectbox("Section", sections) if sections else None
+def finish(session: str, test: str) -> None:
+    st.session_state["prep_result"] = test_prep.finish_session(session, tx)
+    add_xp(30, f"Completed {test} practice", "test_prep")
+    st.rerun()
 
-# ─── Session State ────────────────────────────────────────────────────────────
-if "tp_session_id" not in st.session_state:
-    st.session_state.tp_session_id = None
-    st.session_state.tp_questions = []
-    st.session_state.tp_current_q = 0
-    st.session_state.tp_answers = []
-    st.session_state.tp_finished = False
-    st.session_state.tp_start_time = None
 
-NUM_QUESTIONS = 10
-TIME_LIMIT_S = 600  # 10 minutes
+@st.fragment(run_every=1)
+def clock(until: float) -> None:
+    left = max(0, int(until - time.time()))
+    st.markdown(f"**{left // 60}:{left % 60:02d}** left")
+    if not left:
+        st.rerun(scope="app")
 
-# ─── Start Test ───────────────────────────────────────────────────────────────
-section_divider("Practice Session")
 
-if st.session_state.tp_session_id is None:
-    st.info(f"**{sel_test}** — {sel_section or 'All Sections'} | {NUM_QUESTIONS} questions | {TIME_LIMIT_S // 60} min time limit")
-    timed = st.checkbox("Enable timer", value=True)
-
-    if st.button("Start Practice", type="primary"):
-        sid = test_prep.start_session(sel_test, sel_section or "", tx)
-        st.session_state.tp_session_id = sid
-        st.session_state.tp_questions = []
-        st.session_state.tp_current_q = 0
-        st.session_state.tp_answers = []
-        st.session_state.tp_finished = False
-        st.session_state.tp_start_time = time.time() if timed else None
-        # Try LLM-generated questions first, fall back to placeholders
-        _llm_questions = []
-        try:
-            from llm.providers import simple_complete, cfg_from_settings
-            import json as _json
-            _cfg = cfg_from_settings()
-            _prompt = (
-                f"Generate {NUM_QUESTIONS} multiple-choice practice questions for the "
-                f"'{sel_test}' exam"
-                + (f", section '{sel_section}'" if sel_section else "")
-                + ".\nFor EACH question output JSON with keys: "
-                "\"question\", \"choices\" (array of 4 strings), \"correct_answer\" (the correct choice string).\n"
-                "Output ONLY a JSON array of question objects. No markdown."
-            )
-            _raw = simple_complete(_cfg, _prompt)
-            _parsed = _json.loads(_raw) if isinstance(_raw, str) else _raw
-            if isinstance(_parsed, list) and len(_parsed) >= 1:
-                _llm_questions = _parsed[:NUM_QUESTIONS]
-        except Exception:
-            pass
-
-        for i in range(NUM_QUESTIONS):
-            if i < len(_llm_questions):
-                lq = _llm_questions[i]
-                q_text = str(lq.get("question", f"Question {i+1}"))
-                choices = lq.get("choices", ["A", "B", "C", "D"])
-                correct = str(lq.get("correct_answer", choices[0]))
-            else:
-                q_text = f"{sel_test} {sel_section or ''} practice question {i+1}"
-                choices = ["A", "B", "C", "D"]
-                correct = "A"
-            qid = test_prep.add_question(sid, sel_test, sel_section or "", q_text,
-                                         choices, correct, 5, i, tx)
-            st.session_state.tp_questions.append({
-                "id": qid, "question": q_text, "choices": choices,
-                "correct_answer": correct,
-            })
-        st.rerun()
-
-elif not st.session_state.tp_finished:
-    qi = st.session_state.tp_current_q
-    questions = st.session_state.tp_questions
-
-    # Timer display
-    if st.session_state.tp_start_time:
-        elapsed = time.time() - st.session_state.tp_start_time
-        remaining = max(0, TIME_LIMIT_S - elapsed)
-        mins, secs = int(remaining // 60), int(remaining % 60)
-        st.markdown(f"⏱ **Time Remaining: {mins}:{secs:02d}**")
-        if remaining <= 0:
-            # Auto-submit remaining as unanswered
-            st.session_state.tp_finished = True
-            result = test_prep.finish_session(st.session_state.tp_session_id, tx)
-            st.session_state.tp_result = result
-            add_xp(30, f"Completed {sel_test} practice (timed out)", "test_prep")
+def choose() -> None:
+    a, b, c = st.columns([1, 2, 1])
+    test = a.selectbox("Test", list(test_prep.TESTS))
+    section = b.selectbox("Section", list(test_prep.TESTS[test]))
+    n = c.selectbox("Questions", [5, 10, 20], index=1)
+    secs = test_prep.TESTS[test][section]["secs"]
+    timed = st.checkbox(f"With a clock: {max(1, round(n * secs / 60))} minutes, as in the real test", value=True)
+    st.caption("Your AI model writes the questions in the style of the test. They are not the real ones, and the result is no forecast of your score.")
+    if section in ("Verbal Reasoning", "Reasoning Through Language Arts"):
+        st.caption("This test also has an essay. Write one and have it judged under Ask the Professor, Judge my work.")
+    if st.button("Write the practice", type="primary"):
+        session = sitting.write_questions(lambda tell: test_prep.prepare(test, section, n, tx, tell=tell))
+        if session:
+            st.session_state["prep"] = {"id": session, "test": test, "section": section, "until": time.time() + secs * len(test_prep.questions(session, tx)) if timed else 0}
             st.rerun()
+    past = test_prep.get_session_history(test, tx)
+    if past:
+        st.subheader("Earlier practice")
+        for s in past[:10]:
+            r = json.loads(s["result_json"])
+            st.markdown(f"- {s['section']}: {r.get('correct', 0)} of {r.get('total', 0)} right ({time.strftime('%d %B %Y', time.localtime(s['taken_at']))})")
 
-    if qi < len(questions):
-        q = questions[qi]
-        st.markdown(f"**Question {qi + 1} of {len(questions)}**")
-        st.markdown(f"### {q['question']}")
 
-        choices = q["choices"] if isinstance(q["choices"], list) else json.loads(q["choices"])
-        answer = st.radio("Your answer:", choices, key=f"tp_ans_{qi}")
-
-        if st.button("Submit", key=f"tp_sub_{qi}"):
-            correct = answer == q["correct_answer"]
-            t_taken = time.time() - st.session_state.tp_start_time if st.session_state.tp_start_time else 0
-            test_prep.record_answer(st.session_state.tp_session_id, q["id"], answer, correct, t_taken, tx)
-            st.session_state.tp_answers.append({"correct": correct})
-            st.session_state.tp_current_q = qi + 1
-            st.rerun()
-    else:
-        result = test_prep.finish_session(st.session_state.tp_session_id, tx)
-        st.session_state.tp_finished = True
-        st.session_state.tp_result = result
-        add_xp(30, f"Completed {sel_test} practice", "test_prep")
+def result(now: dict, r: dict) -> None:
+    st.success(f"**{now['test']}, {now['section']}**: {r['correct']} of {r['total']} right in {int(r['time_taken_s'] // 60)} min {int(r['time_taken_s'] % 60)} s."
+               + (f" {r['total'] - r['answered']} were not reached." if r["answered"] < r["total"] else ""))
+    for skill, (right, of) in r["skills"].items():
+        st.progress(right / of, text=f"{skill[:1].upper()}{skill[1:]}: {right} of {of}")
+    a, b = st.columns(2)
+    if r["weakest"] and a.button(f"Plan a short course on {r['weakest'][:60]}", type="primary", use_container_width=True):
+        st.session_state["plan_topic"] = f"{r['weakest'][:1].upper()}{r['weakest'][1:]}, for the {now['test']}"
+        st.session_state["plan_approach"], st.session_state["plan_level"] = "exam", "Undergraduate" if now["test"] == "GRE" else "9-12"
+        st.switch_page("pages/22_Course_Studio.py")
+    if b.button("Another practice", use_container_width=True):
+        for k in ("prep", "prep_result"):
+            st.session_state.pop(k, None)
         st.rerun()
+    sitting.look_back(test_prep.questions(now["id"], tx))
+
+
+if "prep" not in st.session_state:
+    choose()
+elif "prep_result" in st.session_state:
+    result(st.session_state["prep"], st.session_state["prep_result"])
 else:
-    result = st.session_state.get("tp_result", {})
-    section_divider("Score Report")
-
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        stat_card("Score", f"{result.get('score_pct', 0)}%", colour="#ffd700")
-    with c2:
-        stat_card("Correct", f"{result.get('correct', 0)}/{result.get('total', 0)}", colour="#40dc80")
-    with c3:
-        stat_card("Percentile", f"~{result.get('percentile', 50)}th", colour="#00d4ff")
-    with c4:
-        time_s = result.get("time_taken_s", 0)
-        stat_card("Time", f"{int(time_s // 60)}m {int(time_s % 60)}s", colour="#c060ff")
-
-    st.success("Practice session complete! Review your results above.")
-
-    if st.button("New Practice Session"):
-        st.session_state.tp_session_id = None
-        st.session_state.tp_finished = False
+    now = st.session_state["prep"]
+    qs = test_prep.questions(now["id"], tx)
+    left = [q for q in qs if not q["answered"]]
+    if not left or (now["until"] and time.time() >= now["until"]):
+        finish(now["id"], now["test"])
+    st.subheader(f"{now['test']}, {now['section']}")
+    if now["until"]:
+        clock(now["until"])
+    given = sitting.ask(left[0], f" of {len(qs)}", last=len(left) == 1)
+    if given:
+        test_prep.record_answer(now["id"], left[0]["id"], given[0], given[0] == left[0]["answer"], given[1], tx)
         st.rerun()
-
-# ─── History ──────────────────────────────────────────────────────────────────
-section_divider("Session History")
-history = test_prep.get_session_history(sel_test, tx)
-if history:
-    for s in history[:10]:
-        r = json.loads(s["result_json"]) if s.get("result_json") else {}
-        score = r.get("score_pct", "—")
-        pct = r.get("percentile", "—")
-        st.markdown(f"- **{s['test_name']}** {s.get('section', '')} | Score: {score}% | Percentile: ~{pct}th")
-else:
-    st.caption("No practice sessions yet.")

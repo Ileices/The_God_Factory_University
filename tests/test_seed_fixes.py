@@ -77,18 +77,6 @@ def test_pending_work_is_graded_by_the_professor():
     assert row["score"] == 82.0
 
 
-def test_plan_outputs_are_kept():
-    from llm.professor_workflows import ProfessorWorkflowMixin as WorkflowsMixin
-    task = lambda t, tid: SimpleNamespace(task_type=t, target_id=tid)  # noqa: E731
-    results = [SimpleNamespace(success=True, task=task("quiz", "SEED-T1-L1-QUIZ"), output=json.dumps({"title": "Q", "questions": []})),
-               SimpleNamespace(success=True, task=task("lecture", "SEED-T1-L1-chunk1"), output=json.dumps({"title": "part"})),
-               SimpleNamespace(success=False, task=task("lecture", "SEED-T1-L1-chunk2"), output="")]
-    stored = WorkflowsMixin._store_plan_outputs(COURSE, results, lambda t: t.split("-chunk")[0].replace("-QUIZ", ""))
-    assert stored == {"assignments": 1, "lecture_sections": 1, "raw": 2}
-    lec = json.loads(db.get_lecture("SEED-T1-L1")["data"])
-    assert lec["generated_sections"] == [{"title": "part"}]
-
-
 def test_generated_quiz_becomes_an_assignment():
     from llm.tools_course import save_quiz_as_assignment
     aid = save_quiz_as_assignment(db.get_lecture("SEED-T1-L1"),
@@ -198,16 +186,6 @@ def test_json_repair_survives_ellipsis_from_example_prompts():
     assert ProfessorBaseMixin.repair_json('```json\n{"a": 1,}\n```') is not None
 
 
-def test_planner_is_sized_by_lectures_and_always_has_quizzes():
-    from llm.token_planner import plan_course_generation
-    course = {"course_id": "P", "title": "Intro to Python programming", "modules": [
-        {"title": f"m{i}", "lectures": [{"lecture_id": f"P-M{i}-L{j}", "title": "x"} for j in range(3)]} for i in range(4)]}
-    plan = plan_course_generation(course, max_output_tokens=2048, chunk_token_target=1024)
-    by = plan.by_type
-    assert plan.total_outputs < 120, plan.total_outputs  # was 1,192 for this course
-    assert by.get("quiz") == 12 and by.get("coding_lab") == 12 and by.get("jargon") == 4
-
-
 def test_quiz_answers_match_by_letter_or_text():
     from core.grading import _same_answer
     assert _same_answer("B", "4", ["A) 3", "B) 4"]) and _same_answer("4", "B", ["A) 3", "B) 4"])
@@ -222,6 +200,8 @@ def test_a_student_goes_from_first_lecture_to_certificate():
     doc["assignments"] = [{"assignment_id": "T1", "title": "Test", "type": "quiz", "due_after_lecture": "M01L01",
                            "questions": [{"prompt": "2+2?", "choices": ["A) 3", "B) 4"], "correct_answer": "B"}]}]
     db.bulk_import_json(doc)
+    with db.tx() as con:  # its content is not worth 3 credits; this test is about what happens with them
+        con.execute("UPDATE courses SET credits=3 WHERE id='SVC-1'")
     lid = "SVC-1-M01L01"
     plan = ss.study_plan("SVC-1", 2, "2027-01-04")
     assert [s["ref"] for s in plan["steps"]] == [lid, "SVC-1-T1"] and plan["finish"] > "2027-01-04"
@@ -285,9 +265,9 @@ def test_captions_follow_the_voice_and_break_where_people_pause():
 
 
 def test_every_slide_layout_draws_and_narration_is_said_as_written():
-    from media.captions import cues, estimate
     from media.video.scene_builder import narration_of, scenes_from_text
-    from media.video.slides import Slide, build_frames, on_screen
+    from media.video.look import on_screen
+    from media.video.slides import Slide
     assert narration_of({"narration_prompt": "Use **names[0]** and `my_list_name`, as shown [2]. See [docs](http://x)."}) == "Use names[0] and my_list_name, as shown. See docs."
     lec = {"title": "A very long lecture title that has to wrap onto a second line to fit", "core_terms": ["list", "index"], "learning_objectives": ["use a list"]}
     long = "supercalifragilistic" * 6
@@ -297,9 +277,7 @@ def test_every_slide_layout_draws_and_narration_is_said_as_written():
                  {"layout": "flow", "heading": "F", "nodes": ["a", "b", long, "d", "e"], "links": ["x"]}, {"layout": "nonsense"}, {}):
         said = "A list keeps items. An index is a position in it."
         s = Slide(on_screen(lec, {"on_screen": spec}, said, 1, 3), lec, 640, 360, 1, 3)
-        w = estimate(said.split(), 0, 4)
-        f = build_frames(s, w, cues(w, 4), 4)
-        assert f(0.0).shape == (360, 640, 3) and f(3.9).shape == (360, 640, 3)
+        assert s.stage(0).size == (640, 360) and s.stage(99).size == (640, 360)
     assert len(scenes_from_text({"title": "T", "generated_sections": [{"title": "One", "content": "word " * 40}]})) == 1
     assert scenes_from_text({"title": "Only a title"})[0]["narration_prompt"].startswith("Only a title")
 

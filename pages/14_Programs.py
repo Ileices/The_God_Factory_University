@@ -28,7 +28,7 @@ academic_summary = get_academic_progress_summary()
 
 c1, c2, c3 = st.columns(3)
 with c1:
-    stat_card("GPA", f"{gpa:.2f}", colour="#ffd700")
+    stat_card("Grade average", f"{gpa:.2f}" if graded_count else "none yet", colour="#ffd700")
 with c2:
     stat_card("Verified Credits", str(creds), colour="#40dc80")
 with c3:

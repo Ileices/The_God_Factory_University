@@ -18,34 +18,7 @@ file can be fully loaded, edited, and verified without truncation.
 - If a file would exceed 800 LOC after your changes, split it FIRST
 - If a file already exceeds 1000 LOC, refactoring it down is the highest priority before any new work
 
-**Current file sizes (baseline):**
-```
-898  core/database.py         <- WATCH (primary facade, delegated sub-modules)
-758  llm/professor.py
-639  llm/tools.py
-636  core/university.py
-621  core/course_tree.py
-556  media/video_engine.py
-550  pages/11_LLM_Setup.py
-467  llm/agent.py
-445  scripts/generate_curriculum.py
-423  ui/theme.py
-405  core/help_registry.py
-403  pages/03_Professor_AI.py
-379  llm/providers.py
-362  media/audio_engine.py
-342  core/app_docs.py
-281  pages/06_Grades.py
-266  pages/09_Diagnostics.py
-258  pages/17_Agent.py
-241  llm/context_manager.py
-239  core/decomposition.py
-230  pages/01_Library.py
-228  app.py
-214  pages/02_Lecture_Studio.py
-212  pages/05_Batch_Render.py
-198  pages/08_Settings.py
-```
+`python scripts/check_loc.py` holds `pages/`, `media/` and `llm/` to 500 lines of code; `scripts/ci_check.py` holds everything to 1000.
 
 ---
 
@@ -54,76 +27,40 @@ file can be fully loaded, edited, and verified without truncation.
 Every feature must be broken into granular methods in dedicated modules.
 Pages are thin UI wrappers — they call backend functions, they don't contain business logic.
 
-### Directory Structure (current + expansion pattern)
+### Directory Structure
 
 ```
-app.py                          <- Dashboard entry point (thin)
+app.py                  the menu around the pages
+academics/              how a course is made. Python's own library only, no database, no pages: Seed uses the same files
+    load.py             what a credit is, how much work a course is
+    schemas.py          what the model fills in, one small piece at a time
+    writing.py          the steps from the plan form to the finished course, and changes to it
+    audit.py            does it teach: every fault, where it is, which step repairs it
+    reader.py           a course as a page people can read
 core/
-    __init__.py
-    database.py                 <- DB schema, init, core CRUD (facade)
-    db_achievements.py          <- Achievement defs, seeding, triggers
-    db_activity.py              <- Activity logging & student profile
-    db_assignments.py           <- Assignment CRUD, submission, prove-it flagging
-    db_grades.py                <- GPA, grade scale, degree tracks
-    db_import.py                <- Bulk JSON import, schema validation
-    db_levels.py                <- Grade level system (K-postdoc)
-    db_programs.py              <- Degree programs & enrollments
-    db_quests.py                <- Weekly quest logic
-    db_shims.py                 <- Compatibility aliases for UI pages
-    db_subjects.py              <- Subject taxonomy (domain/field/subfield)
-    course_tree.py              <- Recursive courses, qualifications, competency
-    decomposition.py            <- Decomposition prompts, pacing templates
-    university.py               <- University infrastructure tables
-    help_registry.py            <- Help text entries
-    app_docs.py                 <- Professor-readable documentation
-    placement.py                <- Placement test engine
-    test_prep.py                <- Standardized test prep engine
-    chat_store.py               <- Chat persistence to disk
+    course_desk.py      THE way to plan, write, change, check and render courses: pages, Professor, agent and Seed all use it
+    database.py, db_*   the database; pages never write SQL
+    grading.py          marking work
+    llm_setup.py        choosing a model
+    help_registry.py    every help text; USAGE_GUIDE.md is made from it
 llm/
-    __init__.py
-    providers.py                <- LLM provider abstraction + config
-    professor.py                <- Professor AI agent
-    agent.py                    <- Autonomous agent loop
-    tools.py                    <- Agent tool definitions
-    context_manager.py          <- LLM context management
-    professor_prompts.py        <- System prompts, prompt templates (split when needed)
-    json_repair.py              <- LLM response JSON repair utility (future)
+    catalogue.py        the services
+    providers.py        asking a model: as text, as a stream, held to a schema
+    professor*.py       the Professor
+    agent.py, tools*.py the agent and its tools
 media/
-    audio_engine.py             <- TTS, binaural, ambient, SFX
-    audio_normalize.py          <- Loudness normalization, clipping detection (future)
-    video_engine.py             <- Animated video renderer
-    video_profiles.py           <- Render quality profiles (future, or split from video_engine)
-    scene_builder.py            <- Scene-level clip composition (split from video_engine when needed)
-ui/
-    __init__.py
-    theme.py                    <- CSS, widget helpers, layout components
-    widgets.py                  <- Reusable widget components (split from theme.py when needed)
-    charts.py                   <- Chart/graph components for statistics (future)
-pages/
-    01_Library.py               <- Course browsing and import
-    02_Lecture_Studio.py         <- Lecture playback and rendering
-    03_Professor_AI.py          <- Professor AI chat and tools
-    04_Timeline_Editor.py       <- Scene reordering
-    05_Batch_Render.py          <- Batch render queue
-    06_Grades.py                <- GPA, transcript, degrees
-    07_Achievements.py          <- XP, badges, levels
-    08_Settings.py              <- All configuration
-    09_Diagnostics.py           <- System health checks
-    10_Help.py                  <- Help page
-    11_LLM_Setup.py             <- Provider setup wizard
-    12_Placement.py             <- Placement tests (future)
-    13_Test_Prep.py             <- Standardized test prep (future)
-    14_Profile.py               <- Student profile (future)
-    15_Statistics.py            <- Analytics dashboard (future)
-tests/
-    __init__.py
-    test_database.py            <- DB CRUD tests
-    test_import.py              <- JSON import/validation tests
-    test_audio.py               <- Audio generation tests
-    test_render.py              <- Minimal render smoke test
-    test_professor.py           <- Mocked professor prompt tests
-    test_contracts.py           <- Page symbol import validation
+    video/look.py       what stands on a slide, colours, letters
+    video/slides.py     drawing it
+    video/segment.py    a scene as a piece of video
+    video/encoder.py    a lecture out of its pieces, in parallel, with a cache
+    captions.py         captions and when each word is spoken
+    local_voice.py, tts_providers.py   voices
+    pictures.py         photographs and generated pictures, each looked at before it is used
+ui/                     look and parts shared by pages
+pages/                  one file per page
 ```
+
+A model never writes a whole course in one answer, and a number a model states about its own work (credits, hours) is never believed: both are the lessons of the first version.
 
 ### Split Rules
 
@@ -227,9 +164,9 @@ Use ASCII art, decorative characters, and bracket-style markers instead:
 - **No circular imports** — backend modules never import from pages or UI
 - **Dependency direction:** pages -> ui -> core/llm/media. Never reverse.
 - **New pip packages** must be added to `requirements.txt` with pinned versions
-- **Lazy imports** for heavy modules (MoviePy, edge_tts) — import inside functions, not at module top
+- **Lazy imports** for heavy modules (edge_tts, openai, onnxruntime) — import inside functions, not at module top
 - **Type hints** on all new public functions (parameters and return type)
-- **`from __future__ import annotations`** in any file using `X | Y` union syntax (Python 3.9 compat)
+- **`from __future__ import annotations`** in any file using `X | Y` union syntax (the project supports Python 3.10 to 3.14)
 
 ---
 
@@ -276,6 +213,8 @@ Tests live in `tests/` and follow these patterns:
 ---
 
 ## RULE 10: Checklist-Driven Development
+
+`checklists/`, `tracking/` and `docs/problems/` are history: they describe earlier versions, and some of the files they name no longer exist. Check the code before you rely on them.
 
 The four checklists define ALL work:
 

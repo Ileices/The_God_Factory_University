@@ -133,7 +133,9 @@ def make_student_facade(*,
         log_activity(f"lecture_{status}", duration_s=watch_time_s, metadata={"lecture_id": lecture_id, "score": score})
         if status == "completed" and not was_done:
             add_xp(75, f"Completed lecture {lecture_id}", "lecture_complete")
-            unlock_achievement_inline("speed_reader")
+            unlock_achievement_inline("first_lecture")
+            if watch_time_s >= 600 and not (prev and prev["watch_time_s"]):  # all of its time is this one sitting
+                unlock_achievement_inline("speed_reader")
             if count_completed() >= 10:
                 unlock_achievement_inline("ten_lectures")
             if datetime.now().hour < 5:

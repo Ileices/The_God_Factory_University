@@ -39,9 +39,7 @@ CAT_ADVANCED     = "Advanced"
 SETTINGS: list[SettingDef] = [
     # General
     SettingDef("student_name", "Student Name", CAT_GENERAL, "Scholar", "Your display name throughout the university."),
-    SettingDef("ui_mode", "UI Mode", CAT_GENERAL, "student", "Controls which pages are visible.", widget="select", options=("student", "builder", "operator")),
     SettingDef("deadlines_enabled", "Deadline System", CAT_GENERAL, "0", "Show countdown timers on assignments.", widget="toggle"),
-    SettingDef("quests_enabled", "Weekly Quests", CAT_GENERAL, "1", "Enable weekly learning quest challenges.", widget="toggle"),
 
     # LLM & AI
     SettingDef("llm_provider", "LLM Provider", CAT_LLM, "ollama", "AI provider for text generation.", widget="select",
@@ -52,22 +50,20 @@ SETTINGS: list[SettingDef] = [
 
     # Voice & Audio
     SettingDef("tts_voice", "TTS Voice", CAT_VOICE, "en-US-AriaNeural", "Microsoft Neural TTS voice for narration.", widget="select"),
-    SettingDef("tts_engine", "TTS Engine", CAT_VOICE, "edge_tts", "Text-to-speech engine.", widget="select",
-               options=("edge_tts", "pyttsx3", "gtts", "coqui", "elevenlabs", "bark", "silero")),
+    SettingDef("tts_engine", "TTS Engine", CAT_VOICE, "", "Text-to-speech engine.", widget="select",
+               options=("", "kokoro", "edge_tts", "elevenlabs", "pyttsx3")),
     SettingDef("elevenlabs_api_key", "ElevenLabs API Key", CAT_VOICE, "", "API key for ElevenLabs voices.", widget="password"),
 
     # Video & Rendering
-    SettingDef("video_profile", "Quality Profile", CAT_VIDEO, "Balanced", "Video quality preset.", widget="select",
-               options=("Draft (Fast)", "Balanced", "High Quality", "Final (Slow)", "Custom")),
-    SettingDef("video_fps", "FPS", CAT_VIDEO, "15", "Frames per second.", widget="select", options=("10", "15", "24", "30")),
-    SettingDef("video_resolution", "Resolution", CAT_VIDEO, "960x540", "Output resolution.", widget="select",
-               options=("960x540", "1280x720", "1920x1080")),
-    SettingDef("render_provider", "Render Engine", CAT_VIDEO, "local", "Video rendering backend.", widget="select",
-               options=("local", "comfyui", "free_cloud_mix", "custom_api")),
-    SettingDef("render_api_key", "Custom Render API Key", CAT_VIDEO, "", "API key for custom render backend.", widget="password"),
+    SettingDef("video_fps", "FPS", CAT_VIDEO, "24", "Frames per second.", widget="select", options=("12", "15", "24", "30")),
     SettingDef("vfx_config", "VFX Configuration", CAT_VIDEO, "{}", "Visual effects JSON config.", widget="json"),
 
-    # Image Generation
+    # Pictures
+    SettingDef("ai_pictures", "Pictures by an image model", CAT_IMAGE, "1", "Ask an image model when no photograph is found.", widget="select", options=("0", "1")),
+    SettingDef("image_provider", "Image model", CAT_IMAGE, "", "Which service makes pictures; empty = the first that works.", widget="select",
+               options=("", "comfyui", "pollinations", "huggingface", "leonardo", "github_models", "limewire", "stability", "getimg", "deepai", "prodia")),
+    SettingDef("comfyui_url", "ComfyUI address", CAT_IMAGE, "", "Empty = this computer."),
+    SettingDef("comfyui_checkpoint", "ComfyUI model", CAT_IMAGE, "", "Empty = the best one installed."),
     SettingDef("pollinations_api_key", "Pollinations API Key", CAT_IMAGE, "", "", widget="password"),
     SettingDef("hf_api_token", "HuggingFace API Token", CAT_IMAGE, "", "", widget="password"),
     SettingDef("leonardo_api_key", "Leonardo API Key", CAT_IMAGE, "", "", widget="password"),
@@ -79,12 +75,8 @@ SETTINGS: list[SettingDef] = [
     SettingDef("prodia_api_key", "Prodia API Key", CAT_IMAGE, "", "", widget="password"),
 
     # Course & Learning
-    SettingDef("token_target", "Daily Token Target", CAT_LEARNING, "50000", "Target tokens to study per day.", widget="number", min_val=1000, max_val=500000, step=5000),
     SettingDef("student_preferences", "Learning Preferences", CAT_LEARNING, "", "Free-text description of how you like to learn."),
 
-    # Advanced
-    SettingDef("share_generated_media", "Media Sharing", CAT_ADVANCED, "private", "How generated media is shared.", widget="radio",
-               options=("private", "course_shared", "global")),
 ]
 
 # ── Lookup helpers ────────────────────────────────────────────────────────────

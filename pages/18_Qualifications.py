@@ -16,23 +16,21 @@ from core.database import (
     course_credit_hours, get_competency_profile, BLOOMS_LEVELS,
     get_benchmark_comparison, get_academic_progress_summary,
 )
-from core.ui_mode import require_ui_mode
 from ui.theme import inject_theme, gf_header, section_divider, stat_card, help_button
 
 inject_theme()
-require_ui_mode(("operator",), "Qualifications")
 gf_header("Qualifications", "Evidence-based benchmark tracking and study planning.")
 help_button("qualifications-dashboard")
 st.warning("Benchmark status on this page uses verified course evidence and mastery gates, but it is still internal planning guidance rather than an official external credential award.")
 
 # ─── Overview ──────────────────────────────────────────────────────────────────
-gpa, _ = compute_gpa()
+gpa, graded = compute_gpa()
 credits = credits_earned()
 academic_summary = get_academic_progress_summary()
 
 o1, o2, o3 = st.columns(3)
 with o1:
-    stat_card("GPA", f"{gpa:.2f}", colour="#ffd700")
+    stat_card("Grade average", f"{gpa:.2f}" if graded else "none yet", colour="#ffd700")
 with o2:
     stat_card("Verified Credits", f"{credits:.2f}", colour="#00d4ff")
 with o3:
@@ -60,10 +58,10 @@ if not qualifications:
 
 for q in qualifications:
     status = q.get("status", "locked")
-    status_mark = {"earned": "[OK]", "in_progress": "[..]", "locked": "[--]"}.get(status, "[??]")
-    pct = q.get("progress_pct", 0)
+    status_mark = {"earned": "Reached:", "in_progress": "On the way:"}.get(status, "")
+    pct = q.get("progress_pct") or 0.0
 
-    with st.expander(f"{status_mark}  {q['name']}  ({pct:.0f}%)", expanded=(status == "in_progress")):
+    with st.expander(f"{status_mark} {q['name']} ({pct:.0f}%)".strip(), expanded=(status == "in_progress")):
         st.markdown(f"**{q.get('description', '')}**")
         st.caption(f"School: {q.get('school_ref', 'N/A')} | Category: {q.get('category', 'academic')}")
 
@@ -73,11 +71,11 @@ for q in qualifications:
         # Requirements
         c1, c2, c3 = st.columns(3)
         with c1:
-            stat_card("Min GPA", f"{q.get('min_gpa', 0):.1f}", colour="#ffd700")
+            stat_card("Min GPA", f"{q.get('min_gpa') or 0:.1f}", colour="#ffd700")
         with c2:
-            stat_card("Min Hours", f"{q.get('min_hours', 0):.0f}", colour="#00d4ff")
+            stat_card("Min Hours", f"{q.get('min_hours') or 0:.0f}", colour="#00d4ff")
         with c3:
-            req_courses = q.get("required_courses", [])
+            req_courses = q.get("required_courses") or []
             stat_card("Required Courses", str(len(req_courses)), colour="#ff8c00")
 
         # Benchmark Comparison & Gap Analysis

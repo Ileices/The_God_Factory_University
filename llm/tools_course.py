@@ -8,14 +8,13 @@ from llm.tool_registry import register
 
 @register(
     name="create_course_outline",
-    description="Create a new course with title, description, and module skeleton. Returns course_id.",
+    description="Create an empty course by hand: title, description and module titles. To have a course planned and written, use plan_course instead.",
     parameters={
         "type": "object",
         "properties": {
             "course_id": {"type": "string", "description": "Unique course ID (e.g. CS101)"},
             "title": {"type": "string", "description": "Course title"},
             "description": {"type": "string", "description": "Course description"},
-            "credits": {"type": "integer", "description": "Credit hours (default 3)"},
             "module_titles": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -27,25 +26,24 @@ from llm.tool_registry import register
     category="course",
 )
 def create_course_outline(course_id: str, title: str, description: str,
-                          module_titles: list[str], credits: int = 3) -> dict:
+                          module_titles: list[str]) -> dict:
     from core.database import upsert_course, upsert_module
 
     data = {
         "course_id": course_id,
         "title": title,
         "description": description,
-        "credits": credits,
         "difficulty_level": "Undergraduate",
         "modules": [],
     }
-    upsert_course(course_id, title, description, credits, data)
+    upsert_course(course_id, title, description, 0, data)  # worth nothing before something is in it
     modules = []
     for i, module_title in enumerate(module_titles):
         module_id = f"{course_id}-M{i+1}"
         upsert_module(module_id, course_id, module_title, i, {"module_id": module_id, "title": module_title})
         modules.append({"module_id": module_id, "title": module_title})
     data["modules"] = modules
-    upsert_course(course_id, title, description, credits, data)
+    upsert_course(course_id, title, description, 0, data)
     return {"course_id": course_id, "modules_created": len(modules)}
 
 
@@ -73,7 +71,7 @@ def add_module(course_id: str, module_id: str, title: str, order_index: int = 0)
 
 @register(
     name="add_lecture",
-    description="Add a lecture with full video recipe to a module.",
+    description="Add a lecture you have written completely (text and scenes) to a module. To have it written, use expand_course.",
     parameters={
         "type": "object",
         "properties": {
@@ -81,7 +79,7 @@ def add_module(course_id: str, module_id: str, title: str, order_index: int = 0)
             "course_id": {"type": "string"},
             "lecture_id": {"type": "string"},
             "title": {"type": "string"},
-            "duration_min": {"type": "integer"},
+            "text": {"type": "string", "description": "The lecture as a textbook chapter in Markdown, 1500 words or more"},
             "learning_objectives": {"type": "array", "items": {"type": "string"}},
             "core_terms": {"type": "array", "items": {"type": "string"}},
             "scene_blocks": {
@@ -90,9 +88,8 @@ def add_module(course_id: str, module_id: str, title: str, order_index: int = 0)
                     "type": "object",
                     "properties": {
                         "block_id": {"type": "string"},
-                        "duration_s": {"type": "integer"},
-                        "narration_prompt": {"type": "string"},
-                        "visual_prompt": {"type": "string"},
+                        "narration_prompt": {"type": "string", "description": "The exact words the student hears, 60 to 130"},
+                        "on_screen": {"type": "object", "description": "The slide: layout (points, steps, table, code, compare, flow, definition ...), heading, and the fields of that layout"},
                     },
                 },
             },
@@ -102,7 +99,7 @@ def add_module(course_id: str, module_id: str, title: str, order_index: int = 0)
     category="course",
 )
 def add_lecture(module_id: str, course_id: str, lecture_id: str, title: str,
-                duration_min: int = 60, learning_objectives: list[str] | None = None,
+                text: str = "", learning_objectives: list[str] | None = None,
                 core_terms: list[str] | None = None,
                 scene_blocks: list[dict] | None = None, order_index: int = 0) -> dict:
     from core.database import upsert_lecture
@@ -110,15 +107,14 @@ def add_lecture(module_id: str, course_id: str, lecture_id: str, title: str,
     data = {
         "lecture_id": lecture_id,
         "title": title,
-        "duration_min": duration_min,
+        "text": text,
         "learning_objectives": learning_objectives or [],
         "core_terms": core_terms or [],
-        "video_recipe": {
-            "narrative_arc": ["hook", "concept", "demo", "practice", "recap"],
-            "scene_blocks": scene_blocks or [],
-        },
+        "video_recipe": {"scene_blocks": scene_blocks or []},
     }
-    upsert_lecture(lecture_id, module_id, course_id, title, duration_min, order_index, data)
+    from academics import load
+
+    upsert_lecture(lecture_id, module_id, course_id, title, max(1, round(load.measure_lecture(data)["video_min"])), order_index, data)
     return {"lecture_id": lecture_id, "status": "created"}
 
 
@@ -181,7 +177,7 @@ def get_course_manifest(course_id: str) -> dict:
     result = {
         "course_id": course_id,
         "title": course.get("title", ""),
-        "credits": course.get("credits", 3),
+        "credits": course.get("credits") or 0,
         "modules": [],
     }
     for module in modules:
@@ -210,7 +206,7 @@ def get_all_courses_summary() -> dict:
         result.append({
             "course_id": course["id"],
             "title": course.get("title", ""),
-            "credits": course.get("credits", 3),
+            "credits": course.get("credits") or 0,
             "module_count": len(modules),
         })
     return {"courses": result, "total": len(result)}

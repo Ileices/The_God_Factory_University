@@ -1,153 +1,33 @@
 """What a lecture scene shows: a designed slide whose parts appear as they are spoken, and its captions.
 
-A scene can say what is on screen (scene["on_screen"]):
-    {"layout": "title" | "points" | "code" | "compare" | "steps" | "flow" | "recap", "heading": "...",
-     "points": ["short phrase", ...],                      points, steps, recap, title
-     "code": "...", "output": "...",                        code
-     "left": {"title": "...", "points": [...]}, "right": {...},   compare
-     "nodes": ["Client", "Server", ...], "links": ["request", ...]}   flow (each link joins two neighbours)
+A scene says what is on screen (scene["on_screen"]); which fields a layout needs is written in academics/schemas.py:
+    title, points, steps, recap          "points"
+    definition                           "term", "meaning", "points"
+    code, terminal                       "code", "output"
+    equation                             "equation", "points" (what each symbol means)
+    table, timeline                      "columns", "rows"
+    chart                                "values": [{"label", "value"}], "unit"
+    compare                              "left"/"right": {"title", "points"}
+    flow, cycle, tree                    "nodes", "links"
+    picture                              "picture", "points", and an image file found for it
 Scenes without it (older courses) get a layout made from their narration and the lecture's objectives and terms.
 
-Drawing is split into layers so a frame costs little: the background and each stage of the slide are drawn once, and a
-frame is only put together again when a part appears, the caption changes or the spoken word moves on.
+Two rules keep every slide readable: nothing but the designed background is ever behind words (a picture has its own
+frame), and the captions have a band of their own at the bottom that no slide draws in.
 """
 from __future__ import annotations
 
 import re
-from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageOps
 
-from media.captions import Cue, Word
-
-INK = {"bg0": (9, 13, 27), "bg1": (17, 25, 50), "panel": (20, 30, 58), "line": (44, 60, 100), "text": (238, 242, 250), "soft": (158, 172, 204),
-       "accent": (74, 200, 240), "gold": (255, 203, 92), "good": (110, 220, 160), "code_bg": (12, 17, 34)}
-CODE = {"kw": (125, 170, 255), "str": (150, 220, 150), "num": (255, 190, 110), "com": (120, 134, 168), "fn": (120, 215, 240), "id": (228, 234, 246)}
-_FONTS = {
-    "regular": ("segoeui.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "arial.ttf"),
-    "semibold": ("seguisb.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "arialbd.ttf"),
-    "bold": ("segoeuib.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "arialbd.ttf"),
-    "mono": ("CascadiaMono.ttf", "consola.ttf", "DejaVuSansMono.ttf", "LiberationMono-Regular.ttf"),
-}
-_KEYWORDS = set("def class return if elif else for while in not and or is import from as with try except finally raise lambda yield pass break continue "
-                "None True False async await global nonlocal del assert match case function const let var new this null true false public private static void "
-                "int float double string bool char struct enum switch do throw catch interface extends implements package func type fn pub mut use impl "
-                "select from where insert into values update set delete create table join on group by order limit SELECT FROM WHERE INSERT INTO VALUES UPDATE "
-                "SET DELETE CREATE TABLE JOIN ON GROUP BY ORDER LIMIT AND OR NOT NULL".split())
-_TOKEN = re.compile(r"(#.*|//.*|--\s.*)|(\"\"\".*?\"\"\"|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)|(\s+)|(.)")
-_font_cache: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
-
-
-def font(kind: str, size: int):
-    size = max(9, int(size))
-    if (kind, size) not in _font_cache:
-        for name in _FONTS[kind]:
-            try:
-                _font_cache[(kind, size)] = ImageFont.truetype(name, size)
-                break
-            except OSError:
-                continue
-        else:
-            _font_cache[(kind, size)] = ImageFont.load_default(size)
-    return _font_cache[(kind, size)]
-
-
-def wrap(text: str, f, width: float) -> list[str]:
-    """Lines that really fit, measured in the font (counting characters guessed, and text ran off the picture)."""
-    lines: list[str] = []
-    cur = ""
-    for w in str(text).split():
-        t = f"{cur} {w}".strip()
-        if f.getlength(t) <= width:
-            cur = t
-            continue
-        if cur:
-            lines.append(cur)
-        while f.getlength(w) > width and len(w) > 4:  # one very long word (a path, a URL)
-            k = max(3, int(len(w) * width / f.getlength(w)) - 1)
-            lines.append(w[:k])
-            w = w[k:]
-        cur = w
-    return lines + [cur] if cur else lines
-
-
-# ─── What to show ─────────────────────────────────────────────────────────────
-
-def _short(s: str, words: int = 11) -> str:
-    s = re.sub(r"^(so|now|well|and|but|then|also|first|second|third|finally|next|in this (?:lecture|lesson|video)),?\s+", "", s.strip(), flags=re.I)
-    s = re.split(r"[;:]|, (?:which|and|but|so|because|where|while|when)\b", s)[0].strip(" .,!?")
-    t = s.split()
-    if len(t) > words:
-        cut = next((i for i in range(words, 4, -1) if t[i - 1].lower() not in ("a", "an", "the", "of", "to", "and", "or", "in", "is", "are", "with", "for", "that")), words)
-        t = t[:cut]
-    s = " ".join(t)
-    return s[:1].upper() + s[1:] if s else ""
-
-
-def on_screen(lecture: dict, scene: dict, narration: str, index: int, total: int) -> dict:
-    """The scene's own slide, checked; or one made from what the scene has."""
-    o = scene.get("on_screen")
-    title = str(lecture.get("title") or "Lecture")
-    clean = lambda xs, n, w: [str(x).strip()[:w] for x in (xs or []) if str(x).strip()][:n]  # noqa: E731
-    if isinstance(o, dict) and o.get("layout"):
-        d = {"layout": str(o["layout"]).lower(), "heading": str(o.get("heading") or title).strip()[:90], "points": clean(o.get("points"), 6, 140),
-             "code": str(o.get("code") or "").strip("\n")[:1600], "output": str(o.get("output") or "").strip("\n")[:300],
-             "nodes": clean(o.get("nodes"), 5, 40), "links": clean(o.get("links"), 4, 30)}
-        for side in ("left", "right"):
-            s = o.get(side) if isinstance(o.get(side), dict) else {}
-            d[side] = {"title": str(s.get("title") or "")[:40], "points": clean(s.get("points"), 5, 90)}
-        usable = {"code": d["code"], "compare": d["left"]["points"] and d["right"]["points"], "flow": len(d["nodes"]) > 1,
-                  "points": d["points"], "steps": d["points"], "recap": d["points"], "title": True}
-        if usable.get(d["layout"]):
-            return d
-    objectives = clean(lecture.get("learning_objectives"), 4, 120)
-    terms = clean(lecture.get("core_terms"), 6, 60)
-    if index == 0 and total > 1:
-        return {"layout": "title", "heading": title, "points": objectives}
-    if index == total - 1 and total > 2 and (terms or objectives):
-        return {"layout": "recap", "heading": "What to remember", "points": terms or objectives}
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+", narration) if 4 <= len(s.split()) <= 40 and not s.rstrip().endswith("?")]
-    ranked = sorted(range(len(sentences)), key=lambda i: (-sum(t.lower() in sentences[i].lower() for t in terms), i))[:4]
-    pts = list(dict.fromkeys(p for p in (_short(sentences[i]) for i in sorted(ranked)) if len(p.split()) > 2))
-    head = next((t for t in terms if t.lower() in narration.lower()), "") or title
-    return {"layout": "points" if pts else "title", "heading": head[:1].upper() + head[1:], "points": pts}
-
-
-def reveal_times(parts: list[str], words: list[Word], duration: float) -> list[float]:
-    """When each part is talked about: the moment most of its words have been said, in order; else spread evenly."""
-    stop = {"the", "a", "an", "of", "to", "and", "or", "in", "is", "are", "for", "with", "on", "it", "that", "this", "you", "your", "be", "as", "by"}
-    said = [(re.sub(r"\W", "", w.text.lower()), w.start) for w in words]
-    out: list[float] = []
-    after = 0
-    for n, part in enumerate(parts):
-        want = {re.sub(r"\W", "", x) for x in part.lower().split()} - stop - {""}
-        best, at = 0.0, -1
-        for i in range(after, len(said)):
-            window = {w for w, _ in said[i:i + 14]}
-            score = len(want & window) / max(len(want), 1) - 0.004 * (i - after)
-            if said[i][0] in want and score > best:
-                best, at = score, i
-        even = duration * (0.06 + 0.78 * n / max(len(parts), 1))
-        t = max(0.0, said[at][1] - 0.25) if best >= 0.45 and at >= 0 else max(even, (out[-1] + 0.8) if out else 0.0)
-        if at >= 0 and best >= 0.45:
-            after = at + 1
-        out.append(min(max(t, (out[-1] + 0.35) if out else 0.0), max(duration - 0.8, 0.0)))
-    if out:
-        out[0] = min(out[0], 1.2)  # never an empty slide for long
-    return out
-
+from media.captions import Cue
+from media.video.look import INK, CODE, _KEYWORDS, _TOKEN, font, wrap
 
 # ─── Drawing ──────────────────────────────────────────────────────────────────
 
-def _background(W: int, H: int, image: Image.Image | None) -> Image.Image:
-    if image is not None:  # a picture: cropped to fill, softened and darkened so text stays readable
-        im = image.convert("RGB")
-        k = max(W / im.width, H / im.height)
-        im = im.resize((max(W, int(im.width * k) + 1), max(H, int(im.height * k) + 1)), Image.LANCZOS)
-        x, y = (im.width - W) // 2, (im.height - H) // 2
-        im = im.crop((x, y, x + W, y + H)).filter(ImageFilter.GaussianBlur(H / 220))
-        return Image.blend(im, Image.new("RGB", (W, H), INK["bg0"]), 0.62)
+def _background(W: int, H: int) -> Image.Image:
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     g = np.clip(yy / H * 0.7 + xx / W * 0.3, 0, 1)[..., None]
     a = np.array(INK["bg0"], np.float32) * (1 - g) + np.array(INK["bg1"], np.float32) * g
@@ -166,21 +46,30 @@ class Slide:
         self.index, self.total, self.brand = index, total, brand
         self.module = str(lecture.get("module_title") or lecture.get("course_title") or "")
         self.lecture = str(lecture.get("title") or "")
-        self.base = _background(W, H, image)
+        self.image = image
+        self.base = _background(W, H)
         self.left, self.right = int(W * 0.07), int(W * 0.93)
-        self.top, self.bottom = int(H * 0.115), int(H * 0.77)  # the captions own what is below
+        self.top, self.bottom = int(H * 0.115), int(H * 0.765)  # the captions own what is below
         self._chrome(self.base)
         self._stages: dict[int, Image.Image] = {}
 
     @property
     def parts(self) -> list[str]:
         s = self.s
-        if self.layout == "code":
+        if self.layout in ("code", "terminal"):
             return [s["heading"], "output " + s["output"]] if s.get("output") else []
+        if self.layout == "definition":
+            return [s["term"], s["meaning"], *s["points"]]
+        if self.layout == "equation":
+            return [s["equation"], *s["points"]]
+        if self.layout in ("table", "timeline"):
+            return [" ".join(r) for r in s["rows"]]
+        if self.layout == "chart":
+            return [f"{k} {v:g}" for k, v in s["values"]]
         if self.layout == "compare":
             l, r = s["left"], s["right"]
             return [l["title"] + " " + " ".join(l["points"]), r["title"] + " " + " ".join(r["points"])]
-        if self.layout == "flow":
+        if self.layout in ("flow", "cycle", "tree"):
             return list(s["nodes"])
         return list(s.get("points") or [])
 
@@ -358,7 +247,227 @@ class Slide:
                 d.text((x + w / 2, cy + (q - (len(rows) - 1) / 2) * self.u * size * 1.25), ln, font=f, fill=INK["text"] if on else (84, 98, 134), anchor="mm")
 
 
-def draw_caption(im: Image.Image, cue: Cue, spoken: int, W: int, H: int) -> None:
+    def _panel(self, d, box, color=None, fill=None) -> None:
+        d.rounded_rectangle(box, self.u * 1.6, fill=fill or INK["panel"], outline=color or INK["line"], width=max(1, int(self.u * 0.3)))
+
+    def _label(self, d, text: str, box, color, big: float = 4.2, small: float = 2.3, kind: str = "semibold", rows: int = 3) -> None:
+        """Text in the middle of a box, as large as fits."""
+        x0, y0, x1, y1 = box
+        size = big
+        while True:
+            f = font(kind, self.u * size)
+            ls = wrap(text, f, x1 - x0 - self.u * 2.4)
+            if (len(ls) <= rows and len(ls) * self.u * size * 1.25 <= y1 - y0 - self.u) or size <= small:
+                break
+            size -= 0.2
+        ls = ls[:rows]
+        for q, ln in enumerate(ls):
+            d.text(((x0 + x1) / 2, (y0 + y1) / 2 + (q - (len(ls) - 1) / 2) * self.u * size * 1.25), ln, font=f, fill=color, anchor="mm")
+
+    def _node(self, d, name: str, box, on: bool, newest: bool) -> None:
+        self._panel(d, box, (INK["gold"] if newest else INK["accent"]) if on else INK["line"])
+        self._label(d, name, box, INK["text"] if on else (84, 98, 134))
+
+    def _draw_terminal(self, im, d, n: int) -> None:
+        y = self._heading(d, self.s["heading"], self.top)
+        cmds = [re.sub(r"^\s*(?:\$|>|PS[^>]*>)\s*", "", c.rstrip()) for c in self.s["code"].split("\n") if c.strip()][:8]
+        out = [c.rstrip() for c in (self.s.get("output") or "").split("\n")][:9] if self.s.get("output") else []
+        lines = [("$ " + c, INK["text"]) for c in cmds] + ([(c, (170, 205, 180)) for c in out] if n >= 2 else [])
+        total = len(cmds) + len(out)
+        size = 4.2
+        while size > 2.0 and (total * self.u * size * 1.5 > self.bottom - y - self.u * 10 or max(font("mono", self.u * size).getlength(c) for c in ["$ " + c for c in cmds] + out) > self.right - self.left - self.u * 7):
+            size -= 0.1
+        lh, f = self.u * size * 1.5, font("mono", self.u * size)
+        box = [self.left, y, self.right, y + total * lh + self.u * 9.5]
+        self._panel(d, box, fill=(6, 9, 18))
+        for i, c in enumerate(((240, 110, 100), (255, 203, 92), (110, 220, 160))):
+            d.ellipse([self.left + self.u * (2.4 + 2.6 * i), y + self.u * 2, self.left + self.u * (3.9 + 2.6 * i), y + self.u * 3.5], fill=c)
+        cy = y + self.u * 6.2
+        for text, col in lines:
+            d.text((self.left + self.u * 3, cy), text, font=f, fill=col)
+            cy += lh
+
+    def _draw_definition(self, im, d, n: int) -> None:
+        s, u = self.s, self.u
+        y = self.top + u * 5
+        f = font("bold", u * 9)
+        while f.getlength(s["term"]) > self.right - self.left and f.size > u * 5:
+            f = font("bold", f.size - u * 0.4)
+        d.text((self.left, y), s["term"], font=f, fill=INK["accent"])
+        y += f.size * 1.5
+        d.rectangle([self.left, y, self.left + u * 12, y + u * 0.6], fill=INK["gold"])
+        y += u * 4.5
+        room = self.bottom - y - (u * 13 if s["points"] else 0)
+        size, rows, _ = self._fit([s["meaning"]], self.right - self.left, room, 5.6, 3.2, 0)
+        if n >= 2:
+            for ln in rows[0]:
+                d.text((self.left, y), ln, font=font("regular", u * size), fill=INK["text"])
+                y += u * size * 1.36
+        else:
+            y += len(rows[0]) * u * size * 1.36
+        if s["points"] and n > 2:
+            y += u * 2.5
+            self._list(d, s["points"][:2], n - 2, self.left - u * 1.2, y, self.right - self.left, self.bottom - y, "dot", 3.9)
+
+    def _draw_equation(self, im, d, n: int) -> None:
+        y = self._heading(d, self.s["heading"], self.top)
+        pts = self.s["points"]
+        h = self.u * (22 if pts else 34)
+        self._panel(d, [self.left, y, self.right, y + h], INK["accent"])
+        self._label(d, self.s["equation"], [self.left, y, self.right, y + h], INK["text"], 9.0, 3.2, "semibold", 2)
+        if pts:
+            y += h + self.u * 3.5
+            self._list(d, pts, n - 1, self.left, y, self.right - self.left, self.bottom - y, "dot", 4.6)
+
+    def _draw_table(self, im, d, n: int) -> None:
+        y = self._heading(d, self.s["heading"], self.top)
+        rows, head = self.s["rows"], self.s["columns"]
+        k = max(len(r) for r in [*rows, head or [""]])
+        rows, head = [r + [""] * (k - len(r)) for r in rows], (head + [""] * (k - len(head))) if head else []
+        need = [max(font("regular", self.u * 3.8).getlength(r[c]) for r in [*rows, head or [""] * k]) + self.u * 4 for c in range(k)]
+        room = self.right - self.left
+        cap = room / k * 1.6
+        need = [min(max(w, self.u * 9), cap) for w in need]
+        ws = [w * room / sum(need) for w in need]
+        size = 4.4
+        while True:
+            f, fb = font("regular", self.u * size), font("semibold", self.u * size)
+            cells = [[wrap(c, fb if q == 0 and head else f, w - self.u * 3.5) for c, w in zip(r, ws)] for q, r in enumerate([*([head] if head else []), *rows])]
+            hs = [max(1, max(len(c) for c in r)) * self.u * size * 1.25 + self.u * 2.0 for r in cells]
+            if sum(hs) <= self.bottom - y or size <= 2.2:
+                break
+            size -= 0.15
+        for q, (r, h) in enumerate(zip(cells, hs)):
+            top, body = bool(head) and q == 0, q - (1 if head else 0)
+            if top:
+                d.rounded_rectangle([self.left, y, self.right, y + h], self.u * 0.8, fill=INK["panel"])
+            shown = top or body < n
+            x = self.left
+            for c, w in zip(r, ws):
+                for i, ln in enumerate(c if shown else []):
+                    d.text((x + self.u * 1.6, y + self.u * 0.9 + i * self.u * size * 1.25), ln, font=fb if top else f, fill=INK["accent"] if top else INK["gold"] if body == n - 1 and x == self.left else INK["text"])
+                x += w
+            y += h
+            d.line([(self.left, y), (self.right, y)], fill=INK["line"], width=max(1, int(self.u * 0.15)))
+
+    def _draw_timeline(self, im, d, n: int) -> None:
+        y = self._heading(d, self.s["heading"], self.top)
+        rows = [r for r in self.s["rows"] if len(r) > 1]
+        fw = font("bold", self.u * 4)
+        wx = self.left + min(max(fw.getlength(r[0]) for r in rows), (self.right - self.left) * 0.28) + self.u * 3
+        size, texts, need = self._fit([" ".join(r[1:]) for r in rows], self.right - wx - self.u * 5, self.bottom - y, 4.6, 2.6, 2.4)
+        lh, gap = self.u * size * 1.32, self.u * 2.4 + max(0.0, (self.bottom - y - need) / max(len(rows), 1) * 0.6)
+        ys, yy = [], y
+        for t in texts:
+            ys.append(yy)
+            yy += len(t) * lh + gap
+        d.line([(wx, ys[0] + lh / 2), (wx, ys[-1] + lh / 2)], fill=INK["line"], width=max(2, int(self.u * 0.4)))
+        for i, (r, t) in enumerate(zip(rows, texts)):
+            on, rad = i < n, self.u * 1.1
+            d.ellipse([wx - rad, ys[i] + lh / 2 - rad, wx + rad, ys[i] + lh / 2 + rad], fill=(INK["gold"] if i == n - 1 else INK["accent"]) if on else INK["line"])
+            if on:
+                w = r[0]
+                while fw.getlength(w) > wx - self.left - self.u * 2 and len(w) > 4:
+                    w = w[:-2] + "\u2026"
+                d.text((wx - self.u * 2.6, ys[i] + lh / 2), w, font=fw, fill=INK["accent"], anchor="rm")
+                for q, ln in enumerate(t):
+                    d.text((wx + self.u * 3, ys[i] + q * lh), ln, font=font("regular", self.u * size), fill=INK["text"])
+
+    def _draw_chart(self, im, d, n: int) -> None:
+        """Bars from a common zero line; the numbers are written on them, so nobody has to guess from an axis."""
+        y = self._heading(d, self.s["heading"], self.top)
+        vals, unit = self.s["values"], self.s["unit"]
+        fl = font("regular", self.u * 3.7)
+        lab = min(max(fl.getlength(k) for k, _ in vals), (self.right - self.left) * 0.32) + self.u * 2
+        lo, hi = min(0.0, min(v for _, v in vals)), max(0.0, max(v for _, v in vals))
+        text = [f"{v:,.6g}" + (f" {unit}" if unit and len(unit) < 12 else "") for _, v in vals]
+        fv = font("semibold", self.u * 3.5)
+        room = self.right - self.left - lab - max(fv.getlength(t) for t in text) - self.u * 3
+        zero = self.left + lab + (0 - lo) / max(hi - lo, 1e-9) * room
+        step = min((self.bottom - y) / len(vals), self.u * 11)
+        h = step * 0.62
+        for i, ((k, v), t) in enumerate(zip(vals, text)):
+            cy = y + step * (i + 0.5)
+            name = k
+            while fl.getlength(name) > lab - self.u * 1.5 and len(name) > 4:
+                name = name[:-2] + "\u2026"
+            d.text((self.left + lab - self.u * 2, cy), name, font=fl, fill=INK["text"] if i < n else INK["soft"], anchor="rm")
+            if i < n:
+                x = zero + v / max(hi - lo, 1e-9) * room
+                d.rounded_rectangle([min(zero, x), cy - h / 2, max(zero, x, min(zero, x) + self.u * 0.4), cy + h / 2], self.u * 0.6, fill=INK["gold"] if i == n - 1 and n < len(vals) else INK["accent"])
+                d.text((max(zero, x) + self.u * 1.2, cy), t, font=fv, fill=INK["text"], anchor="lm")
+        d.line([(zero, y), (zero, y + step * len(vals))], fill=INK["soft"], width=max(1, int(self.u * 0.2)))
+        if unit and len(unit) >= 12:
+            d.text((self.right, self.bottom), unit, font=font("regular", self.u * 2.8), fill=INK["soft"], anchor="rb")
+
+    def _draw_cycle(self, im, d, n: int) -> None:
+        import math
+        y = self._heading(d, self.s["heading"], self.top) - self.u * 2
+        nodes, k = self.s["nodes"], len(self.s["nodes"])
+        w, h = self.u * 34, self.u * (11 if k < 6 else 9)
+        cx, cy = self.W / 2, (y + self.bottom) / 2
+        rx, ry = (self.right - self.left - w) / 2 * (0.72 if k < 5 else 0.9), (self.bottom - y - h) / 2
+        at = [(cx + rx * math.sin(2 * math.pi * i / k), cy - ry * math.cos(2 * math.pi * i / k)) for i in range(k)]
+        for i in range(k):
+            on = n > i + 1 or n >= k
+            pts = [(cx + rx * math.sin(2 * math.pi * (i + q / 24) / k), cy - ry * math.cos(2 * math.pi * (i + q / 24) / k)) for q in range(25)]
+            b = at[(i + 1) % k]
+            out = [q for q in pts if abs(q[0] - b[0]) > w / 2 + self.u or abs(q[1] - b[1]) > h / 2 + self.u]
+            if len(out) < 2:
+                continue
+            col = INK["accent"] if on else INK["line"]
+            d.line(out, fill=col, width=max(2, int(self.u * 0.5)), joint="curve")
+            (x0, y0), (x1, y1) = out[-2], out[-1]
+            a = math.atan2(y1 - y0, x1 - x0)
+            d.polygon([(x1 + self.u * 1.6 * math.cos(a), y1 + self.u * 1.6 * math.sin(a)), (x1 + self.u * 1.2 * math.cos(a + 2.3), y1 + self.u * 1.2 * math.sin(a + 2.3)),
+                       (x1 + self.u * 1.2 * math.cos(a - 2.3), y1 + self.u * 1.2 * math.sin(a - 2.3))], fill=col)
+        for i, (x, yy) in enumerate(at):
+            self._node(d, nodes[i], [x - w / 2, yy - h / 2, x + w / 2, yy + h / 2], n > i, i == n - 1 and n < k)
+
+    def _draw_tree(self, im, d, n: int) -> None:
+        y = self._heading(d, self.s["heading"], self.top)
+        root, kids = self.s["nodes"][0], self.s["nodes"][1:]
+        h, W = self.u * 12, self.right - self.left
+        rw = min(self.u * 50, W * 0.6)
+        x0 = (self.left + self.right - rw) / 2
+        per = len(kids) if len(kids) <= 4 else (len(kids) + 1) // 2
+        rows = [kids[i:i + per] for i in range(0, len(kids), per)]
+        gap = self.u * 3
+        bus = y + h + self.u * 4
+        for q, r in enumerate(rows):
+            w = min(self.u * 40, (W - gap * (per - 1)) / per)
+            sx = self.left + (W - w * len(r) - gap * (len(r) - 1)) / 2
+            top = bus + self.u * 4 + q * (h + self.u * 3)
+            for i, name in enumerate(r):
+                j = q * per + i + 1
+                x, on = sx + i * (w + gap), n > j
+                if q == 0:
+                    col = INK["accent"] if on else INK["line"]
+                    lw = max(2, int(self.u * 0.4))
+                    d.line([(x + w / 2, top), (x + w / 2, bus)], fill=col, width=lw)
+                    d.line([(x + w / 2, bus), ((self.left + self.right) / 2, bus)], fill=col, width=lw)
+                self._node(d, name, [x, top, x + w, top + h], on, j == n - 1)
+        d.line([((self.left + self.right) / 2, y + h), ((self.left + self.right) / 2, bus)], fill=INK["accent"], width=max(2, int(self.u * 0.4)))
+        self._node(d, root, [x0, y, x0 + rw, y + h], n > 0, n == 1)
+
+    def _draw_picture(self, im, d, n: int) -> None:
+        y = self._heading(d, self.s["heading"], self.top)
+        pts, pic = self.s["points"], self.image
+        if pic is None:
+            return self._draw_points(im, d, n)
+        room_w, room_h = (self.right - self.left) * (0.52 if pts else 1.0), self.bottom - y - self.u * 3.5
+        fit = ImageOps.contain(pic.convert("RGB"), (int(room_w - self.u * 1.2), int(room_h - self.u * 1.2)), Image.LANCZOS)
+        x = self.right - fit.width - self.u * 0.6 if pts else (self.left + self.right - fit.width) / 2
+        d.rounded_rectangle([x - self.u * 0.6, y, x + fit.width + self.u * 0.6, y + fit.height + self.u * 1.2], self.u * 0.6, fill=(238, 242, 250))
+        im.paste(fit, (int(x), int(y + self.u * 0.6)))
+        credit = str(self.s.get("credit") or "")[:90]
+        if credit:
+            d.text((x + fit.width, y + fit.height + self.u * 1.7), credit, font=font("regular", self.u * 2.1), fill=INK["soft"], anchor="ra")
+        if pts:
+            self._list(d, pts, n, self.left, y, x - self.left - self.u * 4, self.bottom - y, "dot", 5.0)
+
+
+def draw_caption(im: Image.Image, cue: Cue, spoken: int, W: int, H: int, dy: int = 0) -> None:
     """One or two lines on a dark panel in the lower part; words already said are bright, the current one is marked."""
     u = H / 100.0
     f = font("semibold", u * 4.3)
@@ -368,8 +477,8 @@ def draw_caption(im: Image.Image, cue: Cue, spoken: int, W: int, H: int) -> None
     widths = [sum(f.getlength(w.text) for w in r) + sp * (len(r) - 1) for r in rows]
     lh = u * 5.9
     bw, bh = max(widths) + u * 5, lh * len(rows) + u * 2.2
-    y0 = H - u * 5.2 - bh
-    d.rounded_rectangle([(W - bw) / 2, y0, (W + bw) / 2, y0 + bh], u * 1.3, fill=(5, 8, 18, 205))
+    y0 = H - u * 3.6 - bh - dy  # dy: im may be only the caption band, cut from the picture
+    d.rounded_rectangle([(W - bw) / 2, y0, (W + bw) / 2, y0 + bh], u * 1.3, fill=(4, 6, 14, 255), outline=(44, 60, 100, 255), width=max(1, int(u * 0.15)))
     k = 0
     for r, w in zip(rows, widths):
         x, y = (W - w) / 2, y0 + u * 1.0
@@ -379,48 +488,3 @@ def draw_caption(im: Image.Image, cue: Cue, spoken: int, W: int, H: int) -> None
             x += f.getlength(word.text) + sp
             k += 1
         y0 += lh
-
-
-def build_frames(slide: Slide, words: list[Word], cues: list[Cue], duration: float, burn: bool = True,
-                 scene_starts: tuple[float, float, float] | None = None) -> Callable[[float], np.ndarray]:
-    """make_frame(t) for MoviePy. scene_starts = (this scene's start, its end, the whole length), for the progress line."""
-    W, H, u = slide.W, slide.H, slide.u
-    at = reveal_times(slide.parts, words, duration)
-    if slide.layout == "code" and at:
-        at[0] = 0.0
-    fade = 0.28
-    cache: dict = {"key": None, "frame": None}
-    bar = int(H - u * 0.9)  # the progress line is painted on a copy of the finished picture: most frames differ in nothing else
-    starts = [c.start for c in cues]
-    a, b, full = scene_starts or (0.0, duration, duration)
-
-    def caption_at(t: float) -> tuple[int, int]:
-        i = int(np.searchsorted(starts, t, side="right")) - 1
-        if i < 0 or t > cues[i].end:
-            return -1, 0
-        return i, sum(1 for w in cues[i].words if w.start <= t + 0.03) - 1
-
-    def make_frame(t: float) -> np.ndarray:
-        n = sum(1 for x in at if x <= t)
-        mix = min(1.0, (t - at[n - 1]) / fade) if n else 1.0
-        mix = round(mix * 6) / 6
-        ci, wi = caption_at(t) if burn else (-1, 0)
-        px = int(W * min((a + t) / max(full, 0.1), 1.0))
-        key = (n, mix, ci, wi)
-        if key != cache["key"]:
-            cache.update(key=key, frame=_picture(n, mix, ci, wi))
-        frame = cache["frame"].copy()
-        frame[bar:, :px] = accent
-        return frame
-
-    accent = np.array(ImageColor.getrgb(INK["accent"]) if isinstance(INK["accent"], str) else INK["accent"][:3], np.uint8)
-
-    def _picture(n: int, mix: float, ci: int, wi: int) -> np.ndarray:
-        im = slide.stage(n) if mix >= 1.0 else Image.blend(slide.stage(n - 1), slide.stage(n), mix)
-        im = im.copy()
-        if ci >= 0:
-            draw_caption(im, cues[ci], wi, W, H)
-        ImageDraw.Draw(im).rectangle([0, bar, W, H], fill=(28, 38, 68))
-        return np.asarray(im)
-
-    return make_frame

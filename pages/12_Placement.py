@@ -1,175 +1,65 @@
-"""
-Placement Testing — adaptive placement exam with AI-generated questions.
-"""
+"""Placement test: where to begin in a subject."""
+from __future__ import annotations
 
-import sys
 import json
+import sys
+import time
 from pathlib import Path
 
 import streamlit as st
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.database import (
-    get_subject_domains, get_subject_children, get_grade_levels,
-    get_setting, set_setting, add_xp, tx,
-)
-from core.ui_mode import require_ui_mode
 from core import placement
-from ui.theme import inject_theme, gf_header, section_divider, stat_card, help_button
+from core.database import add_xp, tx
+from ui import sitting
+from ui.theme import gf_header, help_button, inject_theme
 
 inject_theme()
-require_ui_mode(("operator",), "Placement Testing")
-gf_header("Placement Testing", "Discover your starting level in any subject.")
+gf_header("Placement test", "Up to eight questions that become harder or easier with your answers. It takes about ten minutes.")
 help_button("placement-testing")
-st.warning("Prototype status: placement questions are still placeholder-generated. Use results as rough practice signals, not official placement decisions.")
 
-# ─── Subject Selection ────────────────────────────────────────────────────────
-section_divider("Choose Subject")
+KNOWN = {"beginner": "", "intermediate": "The basics are known: a placement test showed it. Begin with using them.",
+         "advanced": "The basics and their usual application are known: a placement test showed it. Begin where a first course ends."}
 
-domains = get_subject_domains()
-domain_names = [d["name"] for d in domains]
-domain_ids = [d["id"] for d in domains]
 
-if not domains:
-    st.warning("No subjects found. Please restart the application.")
-    st.stop()
-
-sel_idx = st.selectbox("Domain", range(len(domain_names)), format_func=lambda i: domain_names[i])
-selected_domain = domains[sel_idx]
-children = get_subject_children(selected_domain["id"])
-
-subject_id = selected_domain["id"]
-if children:
-    child_names = [selected_domain["name"] + " (General)"] + [c["name"] for c in children]
-    child_ids = [selected_domain["id"]] + [c["id"] for c in children]
-    sub_idx = st.selectbox("Specific Field", range(len(child_names)), format_func=lambda i: child_names[i])
-    subject_id = child_ids[sub_idx]
-
-# ─── Test State Management ────────────────────────────────────────────────────
-if "pt_test_id" not in st.session_state:
-    st.session_state.pt_test_id = None
-    st.session_state.pt_questions = []
-    st.session_state.pt_current_q = 0
-    st.session_state.pt_answers = []
-    st.session_state.pt_finished = False
-
-# ─── Start / Resume Test ─────────────────────────────────────────────────────
-section_divider("Placement Exam")
-
-NUM_QUESTIONS = 10
-
-if st.session_state.pt_test_id is None:
-    st.info(f"This adaptive exam has {NUM_QUESTIONS} questions. Difficulty adjusts based on your answers.")
-    if st.button("Begin Placement Exam", type="primary"):
-        test_id = placement.start_test(subject_id, tx)
-        st.session_state.pt_test_id = test_id
-        st.session_state.pt_questions = []
-        st.session_state.pt_current_q = 0
-        st.session_state.pt_answers = []
-        st.session_state.pt_finished = False
-        # Try LLM-generated placement questions, fall back to placeholders
-        _difficulties = [3, 4, 5, 5, 6, 6, 7, 7, 8, 9]
-        _llm_questions = []
-        try:
-            from llm.providers import simple_complete, cfg_from_settings
-            import json as _json
-            _cfg = cfg_from_settings()
-            _prompt = (
-                f"Generate {NUM_QUESTIONS} multiple-choice placement exam questions for "
-                f"'{subject_id}'. Each question should have a difficulty from 1-10.\n"
-                f"Target difficulties: {_difficulties}\n"
-                "For EACH question output JSON with keys: "
-                "\"question\", \"choices\" (array of 4 strings), \"correct_answer\" (the correct choice string), "
-                "\"difficulty\" (integer 1-10).\n"
-                "Output ONLY a JSON array. No markdown."
-            )
-            _raw = simple_complete(_cfg, _prompt)
-            _parsed = _json.loads(_raw) if isinstance(_raw, str) else _raw
-            if isinstance(_parsed, list) and len(_parsed) >= 1:
-                _llm_questions = _parsed[:NUM_QUESTIONS]
-        except Exception:
-            pass
-
-        for i in range(NUM_QUESTIONS):
-            diff = _difficulties[i]
-            if i < len(_llm_questions):
-                lq = _llm_questions[i]
-                q_text = str(lq.get("question", f"Placement question {i+1}"))
-                choices = lq.get("choices", ["Option A", "Option B", "Option C", "Option D"])
-                correct = str(lq.get("correct_answer", choices[0]))
-                diff = int(lq.get("difficulty", diff))
-            else:
-                q_text = f"Placement question {i+1} for {subject_id} (difficulty {diff}/10)"
-                choices = ["Option A", "Option B", "Option C", "Option D"]
-                correct = "Option A"
-            qid = placement.add_question(test_id, q_text, choices, correct, diff, i, tx)
-            st.session_state.pt_questions.append({
-                "id": qid, "question": q_text, "choices": choices,
-                "correct_answer": correct, "difficulty": diff,
-            })
+def result(topic: str, r: dict) -> None:
+    st.success(f"**{topic}**: begin at the level **{r['recommended_level']}**. You had {r['correct']} of {r['total']} right; the questions adapt, so this share alone says little.")
+    a, b = st.columns(2)
+    if a.button("Plan a course from here", type="primary", use_container_width=True):
+        st.session_state["plan_topic"], st.session_state["plan_know"] = topic, KNOWN[r["recommended_level"]]
+        st.switch_page("pages/22_Course_Studio.py")
+    if b.button("Another test", use_container_width=True):
+        for k in ("placement", "placement_result"):
+            st.session_state.pop(k, None)
         st.rerun()
-elif not st.session_state.pt_finished:
-    qi = st.session_state.pt_current_q
-    questions = st.session_state.pt_questions
+    sitting.look_back([{**x, "q": x["question"], "given": x["answer"], "answer": x["correct_answer"]} for x in placement.get_test_results(st.session_state["placement"][0], tx)])
 
-    if qi < len(questions):
-        q = questions[qi]
-        st.markdown(f"**Question {qi + 1} of {len(questions)}** — Difficulty: {'⬥' * q['difficulty']}{'⬦' * (10 - q['difficulty'])}")
-        st.markdown(f"### {q['question']}")
 
-        choices = q["choices"] if isinstance(q["choices"], list) else json.loads(q["choices"])
-        answer = st.radio("Your answer:", choices, key=f"pt_ans_{qi}")
-
-        if st.button("Submit Answer", key=f"pt_submit_{qi}"):
-            correct = answer == q["correct_answer"]
-            placement.record_answer(st.session_state.pt_test_id, q["id"], answer, correct, 0, tx)
-            st.session_state.pt_answers.append({"correct": correct, "answer": answer})
-
-            # Adaptive difficulty: adjust the next question's difficulty
-            next_qi = qi + 1
-            if next_qi < len(questions):
-                adaptive_diff = placement.get_adaptive_difficulty(st.session_state.pt_test_id, tx)
-                questions[next_qi]["difficulty"] = adaptive_diff
-
-            st.session_state.pt_current_q = next_qi
+if "placement" not in st.session_state:
+    topic = st.text_input("Subject", placeholder="For example: algebra, computer networks, Spanish", max_chars=120).strip()
+    if st.button("Write the test", type="primary", disabled=not topic):
+        test = sitting.write_questions(lambda tell: placement.prepare(topic, tx, tell=tell))
+        if test:
+            st.session_state["placement"] = (test, topic)
             st.rerun()
-    else:
-        # All questions answered
-        result = placement.finish_test(st.session_state.pt_test_id, tx)
-        st.session_state.pt_finished = True
-        st.session_state.pt_result = result
+    past = [t for t in placement.get_all_tests(tx) if t.get("result_json")]
+    if past:
+        st.subheader("Earlier tests")
+        for t in past[:10]:
+            st.markdown(f"- {t['subject_id']}: **{json.loads(t['result_json']).get('recommended_level', '')}** ({time.strftime('%d %B %Y', time.localtime(t['finished_at'] or t['started_at']))})")
+elif "placement_result" in st.session_state:
+    result(st.session_state["placement"][1], st.session_state["placement_result"])
+else:
+    test, topic = st.session_state["placement"]
+    st.subheader(topic)
+    q = placement.next_question(test, tx)
+    if q is None:
+        st.session_state["placement_result"] = placement.finish_test(test, tx)
         add_xp(50, "Completed placement exam", "placement")
         st.rerun()
-else:
-    # Show results
-    result = st.session_state.get("pt_result", {})
-    section_divider("Results")
-
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        stat_card("Score", f"{result.get('score_pct', 0)}%", colour="#ffd700")
-    with c2:
-        stat_card("Correct", f"{result.get('correct', 0)}/{result.get('total', 0)}", colour="#40dc80")
-    with c3:
-        stat_card("Recommended Level", result.get("recommended_level", "N/A"), colour="#c060ff")
-
-    st.success(f"Based on your performance, we recommend starting at the **{result.get('recommended_level', 'intermediate')}** level.")
-
-    if st.button("Take Another Exam"):
-        st.session_state.pt_test_id = None
-        st.session_state.pt_finished = False
+    given = sitting.ask(q, f" of at most {placement.MOST}")
+    if given:
+        placement.record_answer(test, q["id"], given[0], given[0] == q["answer"], given[1], tx)
         st.rerun()
-
-# ─── Past Tests ───────────────────────────────────────────────────────────────
-section_divider("Test History")
-past = placement.get_all_tests(tx)
-if past:
-    for t in past[:10]:
-        status = t.get("status", "unknown")
-        result_data = json.loads(t["result_json"]) if t.get("result_json") else {}
-        score = result_data.get("score_pct", "—")
-        st.markdown(f"- **{t['id'][:16]}** | Subject: {t.get('subject_id', '?')} | Status: {status} | Score: {score}%")
-else:
-    st.caption("No placement tests taken yet.")
+    st.caption("Do not guess: a lucky answer only leads to a course that is too hard.")

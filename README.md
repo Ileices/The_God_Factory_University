@@ -1,411 +1,74 @@
 # The God Factory University
 
-The God Factory University is a Streamlit-based local-first learning platform that combines course import/generation, AI tutoring, assignment grading, adaptive study systems, and lecture video rendering into a single app.
+A university on your own computer. Say what you want to learn: it plans a course with you, writes it with an AI model of your choice, speaks and draws the lectures as videos, gives you exercises and exams, marks them, and keeps your record. With a local model everything runs without an account and without internet.
 
-It is not just a course viewer. The repository includes:
-- a multi-page academic dashboard
-- a SQLite-backed university model
-- a Professor AI workflow layer
-- a lecture rendering pipeline with audio/video generation
-- placement, test-prep, audit, quest, profile, and qualification systems
-- an internal automation agent and auto-pipeline tools
+It is a personal tool for learning. Its credits and degrees are a record for yourself, not an accredited qualification.
 
----
+## Start
 
-## What this project does
+**Windows:** double-click `DOUBLE_CLICK_SETUP_AND_START.bat`.
+**macOS, Linux:** `./setup.sh`, then `./start.sh`.
 
-At a high level, the app lets you:
-- import or generate structured courses
-- break courses into modules and lectures
-- enrich lecture narration with LLMs
-- render lectures into narrated MP4 videos
-- track progress, grades, credits, achievements, and study activity
-- run audits on course quality
-- use an in-app AI professor for chat, grading, quiz generation, and curriculum planning
-- automate repetitive content workflows
+The setup looks for a fitting Python among all that are installed (3.10 to 3.14, 64 bit; 3.11 is tried first), makes its own environment in `.venv`, and installs the packages there. Nothing else on the computer is changed. If no Python fits, Windows is offered an installation of one, and only does it after you say yes. ffmpeg comes with the packages.
 
-The current repository is heavily Python-based and organized around Streamlit pages, backend facades, and media / LLM subsystems.
+The app then opens at `http://localhost:8501`. Three steps lead to the first lecture:
 
----
+1. **AI model** (under Setup): pick the model that writes. [Ollama](https://ollama.com) with `gemma3:12b` is a good start for a graphics card with 12 GB. The page also finds models on other computers in your home network.
+2. **Course Studio**: answer one question or fill in the whole form. You get a syllabus, change it and approve it.
+3. **Lectures**: the first one is ready after a few minutes, while the rest is still being written.
 
-## Current app surface
-
-The dashboard entry point is `app.py`, and the repository currently includes these page files:
-
-- `pages/01_Library.py`
-- `pages/02_Lecture_Studio.py`
-- `pages/03_Professor_AI.py`
-- `pages/04_Timeline_Editor.py`
-- `pages/05_Batch_Render.py`
-- `pages/06_Grades.py`
-- `pages/07_Achievements.py`
-- `pages/08_Settings.py`
-- `pages/09_Diagnostics.py`
-- `pages/10_Help.py`
-- `pages/11_LLM_Setup.py`
-- `pages/12_Placement.py`
-- `pages/13_Test_Prep.py`
-- `pages/14_Programs.py`
-- `pages/15_Profile.py`
-- `pages/16_Statistics.py`
-- `pages/17_Agent.py`
-- `pages/18_Qualifications.py`
-- `pages/19_Auto_Pipeline.py`
-- `pages/21_Quests.py`
-
-There is also a navigation reference to `pages/20_Wizards.py` in `app.py`, but that file is not present in the repository at the moment.
-
----
-
-## Core workflows
-
-### 1. Course import and structure
-Courses are stored in SQLite and organized into:
-- courses
-- modules
-- lectures
-- progress records
-- assignments
-- XP / achievements / settings / terms / chat history
-
-The main database entry point is `core/database.py`, which now acts as a facade layer over multiple focused modules such as:
-- `core/db_facade_student.py`
-- `core/db_facade_curriculum.py`
-- `core/db_facade_ai.py`
-- `core/db_assignments.py`
-- `core/db_grades.py`
-- `core/db_import.py`
-- `core/db_quests.py`
-- `core/db_programs.py`
-- `core/db_subjects.py`
-- `core/db_activity.py`
-- `core/db_audit.py`
-
-### 2. Professor AI
-The AI layer is split across:
-- `llm/providers.py`
-- `llm/professor.py`
-- `llm/professor_base.py`
-- `llm/professor_content.py`
-- `llm/professor_workflows.py`
-- `llm/model_profiles.py`
-- `llm/generation_queue.py`
-- `llm/token_planner.py`
-
-This system supports conversational tutoring, grading, quiz generation, curriculum generation, decomposition, jargon extraction, and audit workflows.
-
-### 3. Rendering pipeline
-Lecture rendering is handled through the media subsystem:
-- `media/audio_engine.py`
-- `media/tts_providers.py`
-- `media/output_paths.py`
-- `media/video_engine.py` (compatibility shim)
-- `media/video/`
-- `media/diffusion/`
-
-Important note: `media/video_engine.py` is now only a backward-compatible shim. The actual rendering logic lives in `media.video.encoder` and related modules under `media/video/`.
-
-### 4. Academic systems
-The repo also includes higher-level academic logic for:
-- course decomposition and pacing
-- qualification and benchmark tracking
-- prerequisites and course trees
-- achievements and XP
-- degree programs
-- placement testing
-- standardized test prep
-- weekly quests
-- activity logging and statistics
-- scribe-based lecture transcription credit
-
-Relevant modules include:
-- `core/decomposition.py`
-- `core/university.py`
-- `core/course_tree.py`
-- `core/course_tree_*.py`
-- `core/placement.py`
-- `core/test_prep.py`
-- `core/db_scribe.py`
-- `core/continuous_engine.py`
-- `core/auto_pipeline.py`
-
----
-
-## Installation
-
-### Requirements
-- Python 3.9+
-- pip
-- internet access for cloud LLMs, Edge TTS, and hosted image providers
-- more RAM if you intend to run local models
-
-### Install dependencies
+By hand, the same thing is:
 
 ```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
+python scripts/python_env.py find      # which Python would be used, and why the others are not
+python scripts/python_env.py setup
+python scripts/python_env.py start
 ```
 
-### Initialize and run
+## What it does
 
-```bash
-python -c "from core.database import init_db; init_db()"
-streamlit run app.py
-```
+- **Courses that teach.** No model can write a course in one answer. A course is written in many small steps: outline, then for each lecture its text, its video, its exercises, then homework, exams, a project and a textbook. Every step is checked, and written again if it is only a title or a sum is wrong.
+- **Honest credits.** One credit is 45 hours of study, as at a real university. The hours are measured from what the course contains, never taken from what the model claims.
+- **Courses that grow.** Expand a section, a lecture, a module or the whole course; have a part written again the way you ask; check and repair it; get a course on its terms, a course on what you should know before, a module as a course of its own, or the next level.
+- **Videos.** Slides whose parts appear as they are spoken, with diagrams, tables, code, formulas and charts, captions in a band of their own, and a photograph where there is something to see. All processor cores and the graphics card's video encoder are used. A storyboard shows all slides in seconds, before a video is made.
+- **Studying.** Practice with solutions, graded quizzes and exams, flashcards, a study plan, a Professor to ask, transcripts, degree programs, placement test and test practice.
+- **An agent** that does longer tasks with the same tools.
 
-Open:
+How each page is used is in [USAGE_GUIDE.md](USAGE_GUIDE.md), and in the app under Help.
+
+## With other programs
+
+Everything a page can do with a course is one function in `core/course_desk.py`; see [docs/api_reference.md](docs/api_reference.md). AIOS IO Seed uses these functions to plan and write courses from a chat and to share the work among several computers.
+
+Courses can also come from any chatbot: [schemas/SCHEMA_GUIDE.md](schemas/SCHEMA_GUIDE.md) is the text to give to it.
+
+## Where things are
 
 ```text
-http://localhost:8501
-```
-
-### Convenience launchers
-The repository also includes:
-- `DOUBLE_CLICK_SETUP_AND_START.bat`
-- `setup.bat`
-- `start.bat`
-- `setup.sh`
-- `start.sh`
-
-These are the easiest way to bootstrap the app for local use.
-
----
-
-## Dependencies currently pinned in `requirements.txt`
-
-- `streamlit==1.44.1`
-- `moviepy==1.0.3`
-- `imageio==2.34.1`
-- `imageio-ffmpeg==0.5.1`
-- `Pillow==10.4.0`
-- `numpy==1.26.4`
-- `scipy==1.13.0`
-- `edge-tts==6.1.12`
-- `pyttsx3==2.98`
-- `openai==1.30.1`
-- `anthropic==0.25.0`
-- `httpx==0.27.0`
-- `requests==2.32.3`
-- `psutil==5.9.8`
-- `jsonschema==4.22.0`
-
----
-
-## Project structure
-
-```text
-app.py
-README.md
-DEVELOPMENT.md
-USAGE_GUIDE.md
-requirements.txt
-notes.txt
-
-core/
-  database.py
-  university.py
-  decomposition.py
-  continuous_engine.py
-  auto_pipeline.py
-  app_docs.py
-  help_registry.py
-  settings_registry.py
-  ui_mode.py
-  llm_setup.py
-  placement.py
-  test_prep.py
-  db_*.py
-  db_facade_*.py
-  course_tree.py
-  course_tree_*.py
-  wizards/
-
-llm/
-  agent.py
-  benchmark.py
-  context_manager.py
-  generation_queue.py
-  model_profiles.py
-  professor.py
-  professor_base.py
-  professor_content.py
-  professor_workflows.py
-  providers.py
-  token_planner.py
-  tool_registry.py
-  tools.py
-  tools_course.py
-  tools_enrichment.py
-  tools_utility.py
-  tools_video.py
-
-media/
-  audio_engine.py
-  output_paths.py
-  tts_providers.py
-  video_engine.py
-  diffusion/
-  video/
-
-pages/
-  01_Library.py
-  02_Lecture_Studio.py
-  03_Professor_AI.py
-  04_Timeline_Editor.py
-  05_Batch_Render.py
-  06_Grades.py
-  07_Achievements.py
-  08_Settings.py
-  09_Diagnostics.py
-  10_Help.py
-  11_LLM_Setup.py
-  12_Placement.py
-  13_Test_Prep.py
-  14_Programs.py
-  15_Profile.py
-  16_Statistics.py
-  17_Agent.py
-  18_Qualifications.py
-  19_Auto_Pipeline.py
-  21_Quests.py
-  library/
-
+app.py              the menu around the pages
+pages/              one file per page; they only show things
+academics/          how a course is planned, written, checked, measured and read (plain Python, no database)
+core/               course desk, database, grades, help, settings, model setup
+llm/                the models, the Professor, the agent and its tools
+media/              voices, captions, slides, pictures, video
+ui/                 look and parts shared by pages
+schemas/            what a course file looks like
+data/curriculum/    ready-made courses
+scripts/            finding Python, checks
 tests/
-  test_audio.py
-  test_contracts.py
-  test_course_tree.py
-  test_database.py
-  test_e2e.py
-  test_import.py
-  test_logger.py
-  test_output_paths.py
-  test_providers.py
-  test_regression.py
-  test_sanitize.py
 ```
 
----
+Your courses, grades and settings are in one database file (`data/university.db`), and syllabi and textbooks are files next to it. Set `GFU_HOME` to keep them somewhere else. API keys are stored in that database on your computer: do not share the file.
 
-## Running tests
-
-The repository includes a real `tests/` suite. To run it:
+## Development
 
 ```bash
-python -m pytest tests/
+python -m pytest tests/ -q
+python scripts/check_loc.py
 ```
 
-Notable coverage areas currently visible from the tree:
-- contract/import integrity checks
-- database tests
-- audio tests
-- course tree tests
-- provider tests
-- output path tests
-- regression and end-to-end tests
-
----
-
-## Documentation in the repo
-
-- `README.md` — high-level project overview
-- `USAGE_GUIDE.md` — feature and workflow reference
-- `DEVELOPMENT.md` — development rules and architecture constraints
-- `schemas/SCHEMA_GUIDE.md` — course JSON generation format
-
-`DEVELOPMENT.md` is especially important. It defines project rules such as:
-- hard 1000 LOC max per Python file
-- backend-first modular design
-- no raw SQL in page files
-- checklist-driven development
-- pinned dependencies
-- no emojis in docs/UI
-
----
-
-## Pressing issues to address
-
-This section is intentionally direct. These are the most obvious repo-level issues surfaced by reading the current structure and key files.
-
-### 1. Broken navigation reference in `app.py`
-`app.py` links to `pages/20_Wizards.py`, but that file is missing from the repository.
-
-**Impact:** Sidebar navigation can point users to a non-existent page.
-
-**Recommended fix:**
-- either add `pages/20_Wizards.py`
-- or remove the navigation entry until the page exists
-- then add a contract test to validate all `st.page_link()` targets actually exist
-
-### 2. README drifted away from the actual repository
-The previous README was very detailed, but parts of it no longer matched the codebase exactly.
-Examples of drift include:
-- page count / page numbering inconsistencies
-- references to modules that have since been refactored
-- omission of newer files like `pages/21_Quests.py`, `llm/tool_registry.py`, `llm/token_planner.py`, `media/tts_providers.py`, and course tree split modules
-- describing `media/video_engine.py` like a full engine when it is now a shim
-
-**Recommended fix:** Keep the README higher-level and move volatile implementation detail to `USAGE_GUIDE.md` or docs pages.
-
-### 3. Contract tests do not validate page-link targets
-`tests/test_contracts.py` verifies imports and help-button anchors, which is good, but it does not appear to validate that every linked page file in `app.py` actually exists.
-
-**Impact:** Navigation regressions like the missing Wizards page can slip through tests.
-
-**Recommended fix:** Add a test that parses `st.page_link(...)` usage and asserts each referenced file exists.
-
-### 4. Documentation duplication risk
-There is significant overlap between:
-- `README.md`
-- `USAGE_GUIDE.md`
-- in-app help content
-- `DEVELOPMENT.md`
-
-**Impact:** high maintenance burden and documentation drift.
-
-**Recommended fix:**
-- keep README concise and repository-focused
-- keep `USAGE_GUIDE.md` user-focused
-- keep `DEVELOPMENT.md` contributor-focused
-- let in-app help own page-by-page usage detail
-
-### 5. `core/database.py` remains a high-risk file
-The project has clearly been refactored, but `core/database.py` is still a large orchestration / facade module and remains a central risk area for future drift.
-
-**Impact:** future edits can easily reintroduce coupling or make testing harder.
-
-**Recommended fix:** Continue pushing logic outward into focused modules and preserve `database.py` as a thin public API facade.
-
-### 6. Setup and runtime expectations are still implicit
-The repo has multiple local and optional subsystems:
-- Streamlit
-- SQLite
-- Edge TTS / fallback TTS
-- cloud or local LLM providers
-- image generation providers
-- rendering dependencies
-
-**Impact:** new users may not know what is strictly required versus optional.
-
-**Recommended fix:** maintain a small “minimum viable run” section and a separate “optional AI/rendering features” section in docs.
-
----
-
-## Suggested next cleanup passes
-
-If you want to keep improving the repo after this README refresh, the next highest-value tasks are:
-
-1. Add the missing `pages/20_Wizards.py` page or remove the link.
-2. Add contract coverage for page navigation targets.
-3. Decide one source of truth for feature-level documentation.
-4. Add a short architecture diagram or data-flow section.
-5. Add a contributor setup section with recommended dev workflow from `DEVELOPMENT.md`.
-6. Add a lightweight smoke-test command to the README once the intended command is standardized.
-
----
+The rules of the project are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## License
 
-This repository currently states that the project is provided as-is for educational purposes.
-If you want outside contributions or reuse clarity, add an explicit license file.
+This project is provided as it is, for educational purposes.

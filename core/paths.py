@@ -12,3 +12,6 @@ DB_PATH = HOME / "university.db"
 DATA = HOME / "data"
 LOGS = HOME / "logs"
 EXPORTS = HOME / "exports"
+# kept voices, pictures and scenes, and downloaded voice models: several homes on one computer can share them
+CACHE = Path(os.environ.get("GFU_CACHE") or EXPORTS / "_video_cache")
+MODELS = Path(os.environ.get("GFU_MODELS") or DATA / "models")

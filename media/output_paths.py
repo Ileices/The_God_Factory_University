@@ -8,8 +8,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-from core.paths import EXPORTS as EXPORTS_ROOT  # noqa: E402
-VIDEO_CACHE_DIR = EXPORTS_ROOT / "_video_cache"
+from core.paths import CACHE as VIDEO_CACHE_DIR, EXPORTS as EXPORTS_ROOT  # noqa: E402
 
 
 def _slug(value: str) -> str:
@@ -34,8 +33,7 @@ def get_exports_root(base_dir: Path | None = None) -> Path:
 
 
 def get_video_cache_dir(base_dir: Path | None = None) -> Path:
-    root = get_exports_root(base_dir)
-    return root / "_video_cache"
+    return base_dir / "_video_cache" if base_dir else VIDEO_CACHE_DIR
 
 
 def get_course_dir(lecture_data: dict, base_dir: Path | None = None) -> Path:

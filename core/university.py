@@ -551,7 +551,7 @@ def backup_database(output_path: Path | None = None) -> Path:
     import shutil
     if output_path is None:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_path = ROOT / "data" / "backups" / f"university_{ts}.db"
+        output_path = DATA / "backups" / f"university_{ts}.db"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(str(_db().DB_PATH), str(output_path))
     return output_path
@@ -563,7 +563,7 @@ def restore_database(backup_path: Path) -> bool:
     if not backup_path.exists():
         return False
     # Create safety backup first
-    safety = ROOT / "data" / "backups" / f"pre_restore_{int(time.time())}.db"
+    safety = DATA / "backups" / f"pre_restore_{int(time.time())}.db"
     safety.parent.mkdir(parents=True, exist_ok=True)
     db_path = _db().DB_PATH
     shutil.copy2(str(db_path), str(safety))
@@ -573,7 +573,7 @@ def restore_database(backup_path: Path) -> bool:
 
 def list_backups() -> list[dict]:
     """List available database backups."""
-    backup_dir = ROOT / "data" / "backups"
+    backup_dir = DATA / "backups"
     if not backup_dir.exists():
         return []
     return [

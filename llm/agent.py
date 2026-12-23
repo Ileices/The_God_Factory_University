@@ -11,7 +11,9 @@ Provides:
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -26,8 +28,10 @@ from llm.context_manager import (
 )
 from llm.tools import call_tool, get_schemas, get_tool, list_tools
 
-ROOT = Path(__file__).resolve().parent.parent
-JOBS_DIR = ROOT / "data" / "agent_jobs"
+from core.paths import DATA
+
+JOBS_DIR = DATA / "agent_jobs"
+_RUNNING: dict[str, threading.Event] = {}  # the jobs of this program; setting the event stops one after its step
 
 # ─── Enums & config ──────────────────────────────────────────────────────────
 
@@ -153,7 +157,17 @@ def save_job(job: AgentJob) -> None:
     """Save agent job state to disk for crash recovery."""
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     job.updated_at = time.time()
-    _job_path(job.job_id).write_text(json.dumps(job.to_dict(), indent=2), encoding="utf-8")
+    path = _job_path(job.job_id)
+    part = path.with_name(f"{job.job_id}.{os.getpid()}-{threading.get_ident()}.part")  # the page reads while the agent writes: a file appears whole or not at all
+    part.write_text(json.dumps(job.to_dict(), indent=2), encoding="utf-8")
+    for wait in (0, .05, .2, .5, 1):
+        time.sleep(wait)
+        try:
+            os.replace(part, path)
+            return
+        except PermissionError:  # Windows: somebody is reading it at this moment
+            continue
+    raise OSError(f"the agent's job file could not be written: {path}")
 
 
 def load_job(job_id: str) -> AgentJob | None:
@@ -322,8 +336,8 @@ def run_agent(
     cfg.system_prompt = system_prompt
     cfg.temperature = 0.4  # Lower temp for agent reliability
 
-    step_num = len(job.steps)
-    max_steps = job.config.max_steps if job.config.mode == AgentMode.BOUNDED else 10000
+    step_num = job.steps[-1].step_num + 1 if job.steps else 0  # only the last 50 steps are kept on disk
+    max_steps = step_num + job.config.max_steps if job.config.mode == AgentMode.BOUNDED else 10000
 
     while step_num < max_steps:
         # Check stop flag
@@ -453,9 +467,8 @@ def run_agent(
             save_job(job)
             break
 
-    # If we hit max steps in bounded mode
-    if step_num >= max_steps and job.status == "running":
-        job.status = "completed" if job.config.mode == AgentMode.BOUNDED else "paused"
+    if step_num >= max_steps and job.status == "running":  # out of steps is not finished
+        job.status, job.error = "paused", f"It used its {job.config.max_steps} steps before it said that the task is done. Continue gives it as many again."
         save_job(job)
 
     return job
@@ -532,3 +545,45 @@ def resume_job(job_id: str, **kwargs) -> AgentJob | None:
         job.error = ""
         return run_agent(job, **kwargs)
     return job
+
+
+def running(job_id: str) -> bool:
+    return job_id in _RUNNING
+
+
+def launch(job_id: str) -> bool:
+    """Run or continue a job beside the page; every step is saved, so the page reads its progress from disk."""
+    job = load_job(job_id)
+    if not job or job_id in _RUNNING:
+        return False
+    job.status, job.error = "pending", ""
+    halt = _RUNNING[job_id] = threading.Event()
+
+    def go() -> None:
+        try:
+            run_agent(job, stop_flag=halt.is_set)
+        except Exception as e:  # noqa: BLE001  a thread has nobody else to tell
+            job.status, job.error = "failed", str(e)
+            save_job(job)
+        finally:
+            _RUNNING.pop(job_id, None)
+    threading.Thread(target=go, name=job_id, daemon=True).start()
+    return True
+
+
+def halt(job_id: str) -> None:
+    """Stop after the step that is running."""
+    if job_id in _RUNNING:
+        _RUNNING[job_id].set()
+
+
+def decide(job_id: str, index: int, yes: bool) -> dict | None:
+    """Do or drop a call that waited for the student's agreement."""
+    job = load_job(job_id)
+    if not job or not 0 <= index < len(job.draft_queue):
+        return None
+    draft = job.draft_queue.pop(index)
+    result = call_tool(draft["tool"], draft.get("args") or {}) if yes else {"refused": "the student did not agree"}
+    job.steps.append(AgentStep(step_num=job.steps[-1].step_num + 1 if job.steps else 0, action="tool_result", content=json.dumps(result, default=str)[:2000], tool_name=draft["tool"], tool_result=result))
+    save_job(job)
+    return result

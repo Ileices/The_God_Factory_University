@@ -1,18 +1,9 @@
-"""Multi-engine TTS provider system with intelligent cycling.
+"""The programs that can speak a text, asked in order until one delivers.
 
-Priority order:
-  1. Local open-source engines (unlimited, no internet required)
-     - Kokoro  (auto-installed on demand)
-     - Piper   (auto-installed on demand)
-     - Coqui   (auto-installed on demand)
-  2. Cloud free-tier engines (high quality, daily/monthly limits)
-     - ElevenLabs  (auto-installed on demand — 10k chars/month free)
-     - Edge-TTS    (auto-installed on demand — unlimited, Microsoft cloud)
-  3. Offline fallback
-     - pyttsx3     (auto-installed on demand — always available, lowest quality)
-
-Dependencies are installed automatically when a student selects an engine
-in the Media Setup page. No manual pip commands needed.
+    kokoro      a natural voice on this computer (media/local_voice.py), without account or limit
+    edge_tts    Microsoft's natural voices, over the internet
+    elevenlabs  only when it is chosen: needs an account
+    pyttsx3     the voice of the operating system, when nothing else works
 """
 from __future__ import annotations
 
@@ -20,16 +11,14 @@ import abc
 import importlib
 import importlib.util
 import logging
-import sqlite3
 import subprocess
 import sys
-from datetime import date
+import threading
+import time
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent.parent
-from core.paths import DATA as _DATA  # noqa: E402
-_DB_PATH = _DATA / "tts_usage.db"
 _log = logging.getLogger(__name__)
+_EDGE = threading.Semaphore(3)
 
 
 # ─── Dependency installer ────────────────────────────────────────────────────
@@ -57,54 +46,11 @@ def _pip_install(*packages: str, extra_args: list[str] | None = None) -> tuple[b
         return False, str(exc)
 
 
-# ─── Usage tracking ──────────────────────────────────────────────────────────
-
-def _ensure_db() -> sqlite3.Connection:
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(_DB_PATH))
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS tts_usage (
-            engine TEXT NOT NULL,
-            date TEXT NOT NULL,
-            chars_used INTEGER DEFAULT 0,
-            PRIMARY KEY (engine, date)
-        )
-    """)
-    con.commit()
-    return con
-
-
-def _get_chars_used(engine: str) -> int:
-    con = _ensure_db()
-    try:
-        row = con.execute(
-            "SELECT chars_used FROM tts_usage WHERE engine = ? AND date = ?",
-            (engine, date.today().isoformat()),
-        ).fetchone()
-        return row[0] if row else 0
-    finally:
-        con.close()
-
-
-def _add_chars(engine: str, chars: int) -> None:
-    con = _ensure_db()
-    try:
-        today = date.today().isoformat()
-        con.execute("""
-            INSERT INTO tts_usage (engine, date, chars_used) VALUES (?, ?, ?)
-            ON CONFLICT(engine, date) DO UPDATE SET chars_used = chars_used + ?
-        """, (engine, today, chars, chars))
-        con.commit()
-    finally:
-        con.close()
-
-
 # ─── Abstract base ───────────────────────────────────────────────────────────
 
 class TTSProvider(abc.ABC):
     name: str = "base"
     engine_type: str = "local"          # local | cloud | offline
-    daily_char_limit: int | None = None # None = unlimited
     priority: int = 99
     pip_packages: list[str] = []        # Packages to auto-install
 
@@ -123,11 +69,6 @@ class TTSProvider(abc.ABC):
             return True, "No dependencies needed"
         return _pip_install(*self.pip_packages)
 
-    def remaining_chars(self) -> int | None:
-        if self.daily_char_limit is None:
-            return None
-        return max(0, self.daily_char_limit - _get_chars_used(self.name))
-
     def voices(self) -> dict[str, str]:
         """Return {display_name: voice_id} dict. Override per engine."""
         return {}
@@ -136,166 +77,58 @@ class TTSProvider(abc.ABC):
 # ─── Local engines ───────────────────────────────────────────────────────────
 
 class KokoroTTSProvider(TTSProvider):
+    """The natural voice on this computer (media/local_voice.py). The `kokoro` package itself needs PyTorch and spaCy,
+    several gigabytes, and could not be installed next to the versions used here; this is the same voice without them."""
     name = "kokoro"
     engine_type = "local"
     priority = 1
-    pip_packages = ["kokoro", "soundfile"]
 
     def install_deps(self) -> tuple[bool, str]:
-        """Install kokoro with misaki[en] but skip spacy (needs Python 3.10+)."""
-        ok, msg = _pip_install("kokoro", "soundfile")
-        if not ok:
-            return False, msg
-        # misaki[en] drags in spacy which fails on <3.10; install without deps
-        ok2, msg2 = _pip_install("misaki[en]", extra_args=["--no-deps"])
-        if not ok2:
-            _log.warning("misaki[en] no-deps install failed: %s", msg2)
-        # Install the lightweight misaki deps that DO work
-        _pip_install("num2words", "espeakng-loader", "phonemizer-fork")
-        importlib.invalidate_caches()
-        return True, "Kokoro installed (spacy skipped — not required for basic TTS)"
+        from media.local_voice import install
+        return install()
 
     def is_available(self) -> bool:
-        return importlib.util.find_spec("kokoro") is not None
+        from media.local_voice import available
+        return available()
 
     def synthesize(self, text: str, out_path: Path, voice: str = "",
                    rate: str = "+0%", pitch: str = "+0Hz") -> bool:
-        try:
-            from kokoro import KPipeline
-            import soundfile as sf
-            pipeline = KPipeline(lang_code="a")
-            voice_id = voice or "af_heart"
-            generator = pipeline(text, voice=voice_id, speed=1.0)
-            samples = None
-            for _, _, audio in generator:
-                if audio is not None:
-                    samples = audio if samples is None else __import__("numpy").concatenate([samples, audio])
-            if samples is not None:
-                sf.write(str(out_path), samples, 24000)
-                return out_path.exists() and out_path.stat().st_size > 500
-        except Exception:
-            pass
-        return False
+        from media.local_voice import say_to
+        say_to(text, out_path, voice, rate)
+        return out_path.exists() and out_path.stat().st_size > 500
 
     def voices(self) -> dict[str, str]:
-        return {
-            "Heart (Female, Warm)": "af_heart",
-            "Bella (Female, Soft)": "af_bella",
-            "Nicole (Female, Calm)": "af_nicole",
-            "Sky (Female, Bright)": "af_sky",
-            "Adam (Male, Clear)": "am_adam",
-            "Michael (Male, Deep)": "am_michael",
-        }
-
-
-class PiperTTSProvider(TTSProvider):
-    name = "piper"
-    engine_type = "local"
-    priority = 2
-    pip_packages = ["piper-tts"]
-
-    def is_available(self) -> bool:
-        return importlib.util.find_spec("piper") is not None
-
-    def synthesize(self, text: str, out_path: Path, voice: str = "",
-                   rate: str = "+0%", pitch: str = "+0Hz") -> bool:
-        try:
-            from piper import PiperVoice
-            import wave as _wave
-            model_path = voice or self._default_model()
-            if not model_path or not Path(model_path).exists():
-                return False
-            pv = PiperVoice.load(model_path)
-            with _wave.open(str(out_path), "wb") as wf:
-                pv.synthesize(text, wf)
-            return out_path.exists() and out_path.stat().st_size > 500
-        except Exception:
-            pass
-        return False
-
-    def _default_model(self) -> str | None:
-        models_dir = _ROOT / "data" / "piper_models"
-        if models_dir.exists():
-            onnx = list(models_dir.glob("*.onnx"))
-            if onnx:
-                return str(onnx[0])
-        return None
-
-    def voices(self) -> dict[str, str]:
-        models_dir = _ROOT / "data" / "piper_models"
-        if not models_dir.exists():
-            return {}
-        return {p.stem: str(p) for p in models_dir.glob("*.onnx")}
-
-
-class CoquiTTSProvider(TTSProvider):
-    name = "coqui"
-    engine_type = "local"
-    priority = 3
-    pip_packages = ["TTS"]
-
-    def is_available(self) -> bool:
-        return importlib.util.find_spec("TTS") is not None
-
-    def synthesize(self, text: str, out_path: Path, voice: str = "",
-                   rate: str = "+0%", pitch: str = "+0Hz") -> bool:
-        try:
-            from TTS.api import TTS as CoquiTTS
-            model = voice or "tts_models/en/ljspeech/tacotron2-DDC"
-            tts = CoquiTTS(model_name=model, progress_bar=False)
-            tts.tts_to_file(text=text, file_path=str(out_path))
-            return out_path.exists() and out_path.stat().st_size > 500
-        except Exception:
-            pass
-        return False
+        from media.local_voice import VOICES
+        return VOICES
 
 
 # ─── Cloud engines ───────────────────────────────────────────────────────────
 
 class ElevenLabsTTSProvider(TTSProvider):
+    """Through the web address of the service: its Python package changes its calls with every version."""
     name = "elevenlabs"
     engine_type = "cloud"
-    daily_char_limit = 10_000  # Free tier: 10k chars/month ≈ 333/day
-    priority = 5
-    pip_packages = ["elevenlabs"]
+    priority = 20  # only when chosen: a free account carries 10,000 letters a month, less than one long lecture
+    url = "https://api.elevenlabs.io/v1/text-to-speech"
 
     def is_available(self) -> bool:
-        if importlib.util.find_spec("elevenlabs") is None:
-            return False
         from core.database import get_setting
-        key = get_setting("elevenlabs_api_key", "")
-        return bool(key)
+        return bool(get_setting("elevenlabs_api_key", ""))
 
     def synthesize(self, text: str, out_path: Path, voice: str = "",
                    rate: str = "+0%", pitch: str = "+0Hz") -> bool:
-        try:
-            from elevenlabs.client import ElevenLabs
-            from core.database import get_setting
-            key = get_setting("elevenlabs_api_key", "")
-            if not key:
-                return False
-            client = ElevenLabs(api_key=key)
-            voice_id = voice or "Rachel"
-            audio = client.generate(text=text, voice=voice_id, model="eleven_multilingual_v2")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(out_path, "wb") as f:
-                for chunk in audio:
-                    f.write(chunk)
-            _add_chars(self.name, len(text))
-            return out_path.exists() and out_path.stat().st_size > 500
-        except Exception:
-            pass
-        return False
+        import requests
+        from core.database import get_setting
+        r = requests.post(f"{self.url}/{voice or '21m00Tcm4TlvDq8ikWAM'}", params={"output_format": "mp3_44100_128"}, timeout=120,
+                          headers={"xi-api-key": str(get_setting("elevenlabs_api_key", ""))}, json={"text": text, "model_id": "eleven_multilingual_v2"})
+        if r.status_code != 200:
+            _log.warning("elevenlabs: HTTP %s %s", r.status_code, r.text[:200])
+            return False
+        out_path.write_bytes(r.content)
+        return out_path.stat().st_size > 500
 
     def voices(self) -> dict[str, str]:
-        return {
-            "Rachel (Female, Calm)": "Rachel",
-            "Drew (Male, Warm)": "Drew",
-            "Clyde (Male, Deep)": "Clyde",
-            "Domi (Female, Bright)": "Domi",
-            "Bella (Female, Soft)": "Bella",
-            "Antoni (Male, Conversational)": "Antoni",
-        }
+        return {"Rachel (calm)": "21m00Tcm4TlvDq8ikWAM"}
 
 
 class EdgeTTSProvider(TTSProvider):
@@ -309,12 +142,18 @@ class EdgeTTSProvider(TTSProvider):
 
     def synthesize(self, text: str, out_path: Path, voice: str = "",
                    rate: str = "+0%", pitch: str = "+0Hz") -> bool:
-        try:
-            from media.audio_engine import _synth_edge_tts
-            _synth_edge_tts(text, out_path, voice or "en-US-AriaNeural", rate, pitch)
-            return out_path.exists() and out_path.stat().st_size > 1000
-        except Exception:
-            pass
+        """The service refuses a computer that asks too much at once: few requests side by side, and a pause before the
+        next try, instead of falling to a robot voice in the middle of a lecture."""
+        from media.audio_engine import _synth_edge_tts
+        for wait in (0, 4, 15):
+            time.sleep(wait)
+            try:
+                with _EDGE:
+                    _synth_edge_tts(text, out_path, voice or "en-US-AriaNeural", rate, pitch)
+                if out_path.exists() and out_path.stat().st_size > 1000:
+                    return True
+            except Exception as exc:  # noqa: BLE001 - tried again, then the next engine
+                _log.warning("edge-tts: %s", exc)
         return False
 
     def voices(self) -> dict[str, str]:
@@ -349,8 +188,6 @@ class Pyttsx3Provider(TTSProvider):
 
 ALL_ENGINES: list[TTSProvider] = [
     KokoroTTSProvider(),
-    PiperTTSProvider(),
-    CoquiTTSProvider(),
     ElevenLabsTTSProvider(),
     EdgeTTSProvider(),
     Pyttsx3Provider(),
@@ -366,20 +203,8 @@ def get_available_engines() -> list[TTSProvider]:
 
 
 def get_all_engine_status() -> list[dict]:
-    """Return status info for all engines (for UI display)."""
-    result = []
-    for e in ALL_ENGINES:
-        avail = e.is_available()
-        remaining = e.remaining_chars() if avail else None
-        result.append({
-            "name": e.name,
-            "type": e.engine_type,
-            "available": avail,
-            "priority": e.priority,
-            "daily_limit": e.daily_char_limit,
-            "remaining_chars": remaining,
-        })
-    return result
+    """Which engines there are and whether each is ready."""
+    return [{"name": e.name, "type": e.engine_type, "available": e.is_available(), "priority": e.priority} for e in ALL_ENGINES]
 
 
 def _engine_voice(engine_name: str) -> str:
@@ -408,17 +233,14 @@ def synth_with_cycling(text: str, out_path: Path, voice: str = "",
         engines = sorted(engines, key=lambda e: (0 if e.name == preferred_engine else 1, e.priority))
 
     for engine in engines:
-        # Check char quota for cloud engines
-        if engine.daily_char_limit is not None:
-            remaining = engine.remaining_chars()
-            if remaining is not None and remaining < len(text):
-                continue
         # the configured voice is an Edge voice id ("en-US-AriaNeural"): other engines read it as a model name or
         # path and failed; they get their own voice setting (tts_voice__<engine>) or their default
-        engine_voice = voice if engine.name == "edge_tts" else _engine_voice(engine.name)
+        # (kokoro picks the voice most like it)
+        engine_voice = voice if engine.name == "edge_tts" else _engine_voice(engine.name) or (voice if engine.name == "kokoro" else "")
         try:
             ok = engine.synthesize(text, out_path, engine_voice, rate, pitch)
-        except Exception:  # noqa: BLE001 - try the next engine
+        except Exception as exc:  # noqa: BLE001 - try the next engine
+            _log.warning("%s: %s", engine.name, exc)
             ok = False
         # an engine that "succeeds" with a header-only file (no audio) has failed
         if ok and out_path.exists() and out_path.stat().st_size > 1024:
@@ -431,10 +253,16 @@ def synth_with_cycling(text: str, out_path: Path, voice: str = "",
     return False, "none"
 
 
-def get_best_tts_engine() -> TTSProvider | None:
-    """Get the highest-priority available engine."""
-    engines = get_available_engines()
-    return engines[0] if engines else None
+def voices_at_once() -> int:
+    """How many scenes to speak side by side: as many as the processor carries for the local voice, few for an online service."""
+    from core.database import get_setting
+    preferred = get_setting("tts_engine", "")
+    names = [e.name for e in get_available_engines()]
+    first = preferred if preferred in names else (names or [""])[0]
+    if first == "kokoro":
+        from media.local_voice import at_once
+        return at_once()
+    return 3 if first == "edge_tts" else 1
 
 
 def auto_install(engine_name: str) -> tuple[bool, str]:
@@ -446,11 +274,3 @@ def auto_install(engine_name: str) -> tuple[bool, str]:
         if e.name == engine_name:
             return e.install_deps()
     return False, f"Unknown engine: {engine_name}"
-
-
-def get_engine(name: str) -> TTSProvider | None:
-    """Return the engine instance by name."""
-    for e in ALL_ENGINES:
-        if e.name == name:
-            return e
-    return None

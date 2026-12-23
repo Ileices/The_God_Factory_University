@@ -1,187 +1,146 @@
-"""Enrichment and progression tool definitions for the agent tool registry."""
+"""Agent tools for whole courses. All of them talk to the course desk: a tool asks, the desk does the work in the background."""
 from __future__ import annotations
 
 from llm.tool_registry import register
 
 
-@register(
-    name="decompose_course",
-    description="Decompose a course into deeper sub-courses. Creates child courses with more granular content.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "course_id": {"type": "string", "description": "ID of the course to decompose"},
-        },
-        "required": ["course_id"],
-    },
-    category="course",
-)
-def decompose_course(course_id: str) -> dict:
-    from llm.professor import Professor
-    prof = Professor()
-    result = prof.decompose_course(course_id)
-    if hasattr(result, "raw_text"):
-        return {"status": "ok", "result": result.raw_text[:500]}
-    return {"status": "ok", "result": str(result)[:500]}
+def _p(required: list[str], **props: tuple[str, str]) -> dict:
+    return {"type": "object", "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}, "required": required}
 
 
-@register(
-    name="generate_jargon_course",
-    description="Generate a jargon/terminology sub-course for a course. Extracts key terms and creates a focused vocabulary course.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "course_id": {"type": "string", "description": "ID of the parent course"},
-        },
-        "required": ["course_id"],
-    },
-    category="course",
-)
+COURSE = ("string", "ID of the course")
+PLACE = ("string", "ID of a module or lecture; empty = the whole course")
+
+
+def _ask(course_id: str, do: str, target: str = "", request: str = "", amount: int = 0, size: str = "", **more) -> dict:
+    from core import course_desk as desk
+    try:
+        s = desk.ask(course_id, do, target, request, int(amount or 0), size, **more)
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+    return {"status": "ok", "message": "It is being done in the background. course_status tells how far it is.", "course": _short(s)}
+
+
+def _short(s: dict) -> dict:
+    return {k: s.get(k) for k in ("course_id", "title", "subject", "status", "text", "done", "total", "ready", "lectures", "needs_approval", "working", "waiting", "error", "last_ask")}
+
+
+@register(name="plan_course", category="course", description="Plan a new course: a syllabus is made first and waits for approval (approve_course), unless write_now is true. What the student did not say is left out: good values are recommended.",
+          parameters=_p(["topic"], topic=("string", "What the student wants to learn, in their words"), goal=("string", "What it is for"), level=("string", "For example High school, Undergraduate, Graduate"),
+                        size=("string", "mini (one evening), short, half, full (3 credits) or double"), hours_per_week=("number", "Hours a week the student has"), know=("string", "What the student knows already"),
+                        must_include=("string", "Topics that must be in it"), leave_out=("string", "Topics to leave out"), write_now=("boolean", "Write it at once, without waiting for approval"), videos=("boolean", "Render the videos too")))
+def plan_course(topic: str, write_now: bool = False, videos: bool = False, **form) -> dict:
+    from core import course_desk as desk
+    try:
+        return {"status": "ok", "course": _short(desk.plan_course({"topic": topic, **form}, fill=True, auto=bool(write_now), videos=bool(videos)))}
+    except (desk.DeskError, ValueError) as e:
+        return {"status": "error", "message": str(e)}
+
+
+@register(name="approve_course", category="course", description="The student agrees to a planned syllabus: the course is written. Changes can be given with it.",
+          parameters=_p(["course_id"], course_id=COURSE, add=("string", "A topic that is missing: a module for it is added"), title=("string", "Another title")))
+def approve_course(course_id: str, add: str = "", title: str = "") -> dict:
+    from core import course_desk as desk
+    try:
+        return {"status": "ok", "course": _short(desk.approve(course_id, {"add": add, "title": title}))}
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+
+
+@register(name="course_status", category="course", description="How far a course is, what it really contains and what is waiting. Without an ID: all courses, sorted by subject.", parameters=_p([], course_id=COURSE))
+def course_status(course_id: str = "") -> dict:
+    from core import course_desk as desk
+    try:
+        return {"status": "ok", "course": _short(desk.state(course_id))} if course_id else {"status": "ok", "courses": [_short(c) for c in desk.courses()][:80]}
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+
+
+@register(name="get_syllabus", category="course", description="The syllabus of a course as text, and the files where it is kept on the student's computer. Without an ID: the list of all syllabi by subject.", parameters=_p([], course_id=COURSE))
+def get_syllabus(course_id: str = "") -> dict:
+    from core import course_desk as desk
+    try:
+        if not course_id:
+            return {"status": "ok", "syllabi": desk.syllabi()}
+        s = desk.syllabus(course_id)
+        return {"status": "ok", "syllabus": s["markdown"], "files": s.get("files")}
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+
+
+@register(name="audit_course", category="course", description="Measure what a course really contains (hours, credits, words, exercises) and list its faults. Changes nothing.", parameters=_p(["course_id"], course_id=COURSE))
+def audit_course(course_id: str) -> dict:
+    from core import course_desk as desk
+    try:
+        r = desk.audit(course_id)
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+    return {"status": "ok", "score": r["score"], "contains": r["in_words"], "faults": len(r["problems"]), "first_faults": r["problems"][:15]}
+
+
+@register(name="repair_course", category="course", description="Repair what audit_course found: missing text, exercises, quizzes, homework, exams and video scenes are written. What is good stays.", parameters=_p(["course_id"], course_id=COURSE))
+def repair_course(course_id: str) -> dict:
+    return _ask(course_id, "repair")
+
+
+@register(name="expand_course", category="course", description="Add to a course: sections to a lecture, lectures to a module, modules to the course.",
+          parameters=_p(["course_id", "request"], course_id=COURSE, target=PLACE, request=("string", "What should be added"), amount=("integer", "How many sections, lectures or modules (1 to 10)")))
+def expand_course(course_id: str, request: str, target: str = "", amount: int = 1) -> dict:
+    return _ask(course_id, "expand", target, request, amount or 1)
+
+
+@register(name="rewrite_lecture", category="course", description="Write a lecture, or one section of it, again in another way.",
+          parameters=_p(["course_id", "lecture_id", "request"], course_id=COURSE, lecture_id=("string", "ID of the lecture"), section=("string", "Heading of the section; empty = the whole lecture"), request=("string", "How it should be different")))
+def rewrite_lecture(course_id: str, lecture_id: str, request: str, section: str = "") -> dict:
+    return _ask(course_id, "rewrite", lecture_id, request, section=section)
+
+
+@register(name="decompose_course", category="course", description="Make a module (or, without a target, every module) of a course a deeper course of its own. The new syllabus waits for approval.",
+          parameters=_p(["course_id"], course_id=COURSE, target=("string", "ID of the module"), size=("string", "mini, short, half, full or double")))
+def decompose_course(course_id: str, target: str = "", size: str = "half") -> dict:
+    from core import course_desk as desk
+    if target:
+        return _ask(course_id, "decompose", target, size=size)
+    try:
+        mods = [m["module_id"] for m in desk.get(course_id)["modules"]]
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+    out = [_ask(course_id, "decompose", m, size=size) for m in mods]
+    return next((r for r in out if r["status"] != "ok"), out[-1] if out else {"status": "error", "message": "The course has no modules."})
+
+
+@register(name="generate_jargon_course", category="course", description="Make the terminology course of a course: every term with its meaning, use, and what it is confused with, with quizzes.", parameters=_p(["course_id"], course_id=COURSE))
 def generate_jargon_course(course_id: str) -> dict:
-    from llm.professor import Professor
-    prof = Professor()
-    result = prof.generate_jargon_course(course_id)
-    if hasattr(result, "raw_text"):
-        return {"status": "ok", "result": result.raw_text[:500]}
-    return {"status": "ok", "result": str(result)[:500]}
+    return _ask(course_id, "jargon")
 
 
-@register(
-    name="enrich_course_narration",
-    description="Enrich all lecture narrations in a course using the LLM. Rewrites narration to be richer and more educational. Each enrichment is versioned.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "course_id": {"type": "string", "description": "ID of the course to enrich"},
-        },
-        "required": ["course_id"],
-    },
-    category="course",
-)
+@register(name="course_prerequisites", category="course", description="What a course takes for granted, and which of it the student has not covered. With write_bridge a short preparatory course for the gaps is written.",
+          parameters=_p(["course_id"], course_id=COURSE, write_bridge=("boolean", "Write the preparatory course for what is missing")))
+def course_prerequisites(course_id: str, write_bridge: bool = False) -> dict:
+    from core import course_desk as desk
+    try:
+        needs = desk.readiness(course_id)
+    except desk.DeskError as e:
+        return {"status": "error", "message": str(e)}
+    if not needs:
+        return _ask(course_id, "prerequisites")
+    gaps = [p["topic"] for p in needs if not p["covered"]]
+    if write_bridge and gaps:
+        return _ask(course_id, "bridge", request="; ".join(gaps))
+    return {"status": "ok", "needs": needs, "not_covered": gaps}
+
+
+@register(name="enrich_course_narration", category="course", description="Write what is missing or thin in a course's lectures. The same as repair_course.", parameters=_p(["course_id"], course_id=COURSE))
 def enrich_course_narration(course_id: str) -> dict:
-    import json
-    from core.database import get_course, get_modules, get_lectures, update_lecture_data
-    from core.content_log import log_generated_content, get_covered_topics
-    from core.continuous_engine import save_version
-    from llm.providers import simple_complete, cfg_from_settings
-
-    course = get_course(course_id)
-    if not course:
-        return {"status": "error", "message": f"Course {course_id} not found"}
-
-    cfg = cfg_from_settings()
-    enriched = 0
-    covered = get_covered_topics(course_id, max_topics=100)
-    covered_str = ", ".join(covered[-30:]) if covered else "none yet"
-
-    for mod in get_modules(course_id):
-        for lec in get_lectures(mod["id"]):
-            data = json.loads(lec.get("data") or "{}")
-            recipe = data.get("video_recipe", {})
-            scenes = recipe.get("scene_blocks", [])
-            if not scenes:
-                # Generate a default scene so the lecture can still be enriched
-                default_dur = data.get("duration_min", 5) * 60
-                scenes = [{
-                    "block_id": "A",
-                    "duration_s": default_dur,
-                    "narration_prompt": (
-                        f"This lecture covers {lec.get('title', 'the topic')}. "
-                        f"We will explore: {', '.join(data.get('learning_objectives', [])[:3])}."
-                    ),
-                    "visual_prompt": f"Educational explainer for {lec.get('title', 'lecture')}.",
-                    "ambiance": {"music": "ambient", "sfx": "gentle", "color_palette": "cyan and dark"},
-                }]
-                data.setdefault("video_recipe", {})["scene_blocks"] = scenes
-            for scene in scenes:
-                narr = scene.get("narration_prompt", "")
-                dur = scene.get("duration_s", 60)
-                word_target = int(dur * 2.5)
-                save_version(course_id, str(lec["id"]), narr, enrichment_type="pre_enrich")
-                prompt = (
-                    f"Rewrite this narration to be richer and more educational (~{word_target} words).\n"
-                    f"Course: {course.get('title','')}\nLecture: {lec.get('title','')}\n"
-                    f"Already covered: {covered_str}\n"
-                    f"Original: {narr}\n\n"
-                    f"ACTUALLY TEACH the subject. Give real examples, define terms, explain step by step. "
-                    f"Do NOT use markdown. Output ONLY plain narration text."
-                )
-                result = simple_complete(cfg, prompt)
-                if result and not result.startswith("[LLM ERROR]") and not result.startswith("[ERROR]") and len(result.split()) > 20:
-                    scene["narration_prompt"] = result.strip()
-                    save_version(course_id, str(lec["id"]), result.strip(), enrichment_type="llm_enrich")
-            data["video_recipe"]["scene_blocks"] = scenes
-            update_lecture_data(lec["id"], data)
-            enriched += 1
-            log_generated_content(course_id, course_id, "enrich", [lec.get("title", "")])
-
-    return {"status": "ok", "lectures_enriched": enriched}
+    return _ask(course_id, "repair")
 
 
-@register(
-    name="advance_course_level",
-    description="Advance a course to the next education depth level. Higher levels provide more sophisticated content.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "course_id": {"type": "string", "description": "ID of the course to advance"},
-        },
-        "required": ["course_id"],
-    },
-    category="course",
-)
+@register(name="advance_course_level", category="course", description="Plan the course that comes after this one: it starts where this one ends. Its syllabus waits for approval.", parameters=_p(["course_id"], course_id=COURSE))
 def advance_course_level(course_id: str) -> dict:
-    from core.database import get_course, tx
-    from core.content_log import log_generated_content
-
-    course = get_course(course_id)
-    if not course:
-        return {"status": "error", "message": f"Course {course_id} not found"}
-
-    current = course.get("depth_level") or 0
-    new_level = current + 1
-    with tx() as con:
-        con.execute("UPDATE courses SET depth_level = ? WHERE id = ?", (new_level, course_id))
-    log_generated_content(course_id, course_id, "level_advance",
-                          [f"level_{current}_to_{new_level}"], level=new_level)
-    return {"status": "ok", "course_id": course_id, "old_level": current, "new_level": new_level}
+    return _ask(course_id, "next")
 
 
-@register(
-    name="batch_render_course",
-    description="Render all lectures in a course as MP4 video files.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "course_id": {"type": "string", "description": "ID of the course to render"},
-        },
-        "required": ["course_id"],
-    },
-    category="video",
-)
-def batch_render_course(course_id: str) -> dict:
-    import json
-    from pathlib import Path
-    from core.database import get_course, get_modules, get_lectures
-    from media.video.encoder import render_lecture
-
-    course = get_course(course_id)
-    if not course:
-        return {"status": "error", "message": f"Course {course_id} not found"}
-
-    output_dir = Path(__file__).resolve().parent.parent / "exports"
-    rendered = 0
-    errors = []
-    for mod in get_modules(course_id):
-        for lec in get_lectures(mod["id"]):
-            data = json.loads(lec.get("data") or "{}")
-            data.setdefault("lecture_id", lec["id"])
-            data.setdefault("title", lec["title"])
-            data.setdefault("course_id", course_id)
-            try:
-                render_lecture(data, output_dir)
-                rendered += 1
-            except Exception as e:
-                errors.append(f"{lec['title']}: {e}")
-
-    return {"status": "ok", "rendered": rendered, "errors": errors[:5]}
+@register(name="batch_render_course", category="video", description="Render the videos of a course, module or lecture in the background.",
+          parameters=_p(["course_id"], course_id=COURSE, target=PLACE, quality=("string", "storyboard (one picture, seconds), draft (small) or empty for the final video")))
+def batch_render_course(course_id: str, target: str = "", quality: str = "") -> dict:
+    return _ask(course_id, "render", target, quality=quality)

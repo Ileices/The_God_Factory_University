@@ -27,7 +27,7 @@ class AuditModelProfile:
 
 def _detect_family(provider: str, model: str) -> str:
     name = (model or "").lower()
-    if provider in {"openai", "github"}:
+    if provider in {"openai"}:
         if "mini" in name or "nano" in name:
             return "gpt_small"
         return "gpt_frontier"

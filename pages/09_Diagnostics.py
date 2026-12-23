@@ -13,17 +13,16 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.paths import EXPORTS, LOGS
 from core.database import (
     get_all_courses, get_modules, get_lectures, get_setting,
     get_xp, get_level, count_completed, compute_gpa,
     credits_earned, get_assignments, get_academic_progress_summary,
 )
-from core.ui_mode import require_ui_mode
 from core.tts_config import get_tts_settings
 from ui.theme import inject_theme, gf_header, section_divider, help_button
 
 inject_theme()
-require_ui_mode(("operator",), "Diagnostics")
 gf_header("Diagnostics", "Under the hood of the knowledge machinery.")
 help_button("diagnostics-page")
 
@@ -56,7 +55,7 @@ with col2:
 section_divider("Dependencies")
 
 DEPS = [
-    "streamlit", "moviepy", "imageio", "imageio_ffmpeg", "PIL",
+    "streamlit", "imageio_ffmpeg", "PIL",
     "numpy", "edge_tts", "pyttsx3", "openai", "anthropic",
     "httpx", "requests", "psutil",
 ]
@@ -112,7 +111,7 @@ with c3:
     st.metric("Assignments", len(assignments))
     st.metric("Graded", graded_count)
 with c4:
-    st.metric("GPA", f"{gpa:.2f}")
+    st.metric("Grade average", f"{gpa:.2f}" if graded_count else "none yet")
     st.metric("Verified Credits", creds)
 
 st.markdown(f"**XP:** {xp:,}  |  **Level:** {level_idx} ({level_name})  |  "
@@ -171,7 +170,7 @@ if st.button("Test TTS"):
     with st.spinner("Generating test speech..."):
         try:
             from media.audio_engine import synth_tts, audio_duration
-            test_path = ROOT / "exports" / "_diag_tts_test.mp3"
+            test_path = EXPORTS / "_diag_tts_test.mp3"
             test_path.parent.mkdir(parents=True, exist_ok=True)
             synth_tts(
                 "System diagnostics check complete.",
@@ -191,9 +190,9 @@ if st.button("Test TTS"):
 # ─── Video Engine ────────────────────────────────────────────────────────────
 section_divider("Video Engine")
 
-vid_fps = get_setting("video_fps", "15")
-vid_w = get_setting("video_width", "960")
-vid_h = get_setting("video_height", "540")
+vid_fps = get_setting("video_fps", "24")
+vid_w = get_setting("video_width", "1280")
+vid_h = get_setting("video_height", "720")
 st.code(f"Resolution: {vid_w}x{vid_h} @ {vid_fps} fps", language="text")
 
 
@@ -257,7 +256,7 @@ with st.expander("Compile check for all pages and modules"):
 
 # ─── Recent Error Log ───────────────────────────────────────────────────────
 section_divider("Recent Errors")
-log_file = ROOT / "logs" / "god_factory.log"
+log_file = LOGS / "god_factory.log"
 if log_file.exists():
     import json as _json
     with st.expander("View recent error log entries"):

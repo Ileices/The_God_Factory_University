@@ -1,230 +1,274 @@
-"""Backend helpers and provider catalogs for the LLM setup wizard."""
+"""Choosing the model that writes and teaches: what this computer can run, where models are, and whether one works.
+
+    hardware()            memory and graphics cards of this computer, and the model that suits them
+    find_in_network()     computers of the home network on which Ollama or LM Studio answers
+    models(service, ...)  the models a service has right now
+    use(service, ...)     choose one; every service keeps its own key, model and address
+    measure()             ask it something, and learn how fast it writes and whether it runs on the graphics card
+    pull(model, ...)      load a model with Ollama, telling the progress
+"""
 from __future__ import annotations
 
+import json
+import os
+import platform
+import socket
+import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Iterator
 
-from core.database import get_setting, save_setting
-from llm.providers import LLMConfig, chat, check_hardware, estimate_tokens
+import requests
 
+from core.database import get_setting, set_setting
+from llm.catalogue import PROVIDER_CATALOGUE, RETIRED
 
-def detect_hardware() -> dict:
-    """Collect host hardware recommendations for model setup."""
-    return check_hardware()
+LOCAL = ("ollama", "lmstudio")
+PORTS = {11434: "ollama", 1234: "lmstudio"}
 
-
-def get_current_llm_config() -> dict:
-    """Return current provider/model/key-presence and status badge."""
-    provider = get_setting("llm_provider", "ollama")
-    status = get_setting(f"provider_status_{provider}", "")
-    emoji = {"green": "\U0001f7e2", "yellow": "\U0001f7e1", "red": "\U0001f534"}.get(status, "\u26aa")
-    return {
-        "provider": provider,
-        "model": get_setting("llm_model", "llama3"),
-        "has_api_key": bool(get_setting("llm_api_key", "")),
-        "status_badge": emoji,
-    }
+# name for Ollama, gigabytes of its file, what to expect
+SUGGESTED = [
+    ("gemma3:27b", 17.4, "Writes the best courses of these."),
+    ("gemma3:12b", 8.1, "Good courses at a good speed. Recommended if it fits."),
+    ("gemma3:4b", 3.4, "For small computers. Good for questions and quizzes; its courses are thin."),
+]
 
 
-def test_provider(provider: str, api_key: str, model: str, base_url: str) -> dict:
-    """Send a low-cost test prompt and persist provider health status."""
-    cfg = LLMConfig(
-        provider=provider,
-        model=model,
-        api_key=api_key or "none",
-        base_url=base_url,
-        temperature=0.1,
-        max_tokens=50,
-    )
-    start = time.time()
+# ─── This computer ────────────────────────────────────────────────────────────
+
+def _run(cmd: list[str]) -> str:
+    flags: dict[str, Any] = {"creationflags": 0x08000000} if os.name == "nt" else {}
     try:
-        result = chat(cfg, [{"role": "user", "content": "Respond with exactly: Hello from The God Factory University"}], retries=1)
-        elapsed = round((time.time() - start) * 1000)
-        text = str(result)[:200]
-        if text.lstrip().startswith(("[LLM ERROR]", "[ERROR]")) or not text.strip():
-            raise RuntimeError(text.strip() or "the model returned nothing")
-        tokens = estimate_tokens(text)
-        save_setting(f"provider_status_{provider}", "green" if elapsed < 3000 else "yellow")
-        return {"ok": True, "response": text, "latency_ms": elapsed, "tokens": tokens}
-    except Exception as exc:
-        save_setting(f"provider_status_{provider}", "red")
-        return {"ok": False, "error": str(exc), "latency_ms": 0, "tokens": 0}
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL, **flags).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
 
 
-def check_local_service(url: str) -> bool:
-    """Check if a local model service endpoint is reachable."""
-    import requests
+def _cards_nvidia() -> list[dict]:
+    out = []
+    for line in _run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]).splitlines():
+        name, _, mb = line.rpartition(",")
+        if name and mb.strip().isdigit():
+            out.append({"name": name.strip(), "gb": round(int(mb) / 1024, 1)})
+    return out
 
+
+def _cards_windows() -> list[dict]:
+    """Every maker's cards, from the registry entries of the display drivers."""
+    import winreg
+    out, root = [], r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    for i in range(16):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{root}\{i:04d}") as k:
+                size = winreg.QueryValueEx(k, "HardwareInformation.qwMemorySize")[0]
+                name = winreg.QueryValueEx(k, "DriverDesc")[0]
+        except OSError:
+            continue
+        if isinstance(size, int) and size > 0:
+            out.append({"name": str(name), "gb": round(size / 1024 ** 3, 1)})
+    return out
+
+
+def _cards_linux() -> list[dict]:
+    out = []
+    for f in Path("/sys/class/drm").glob("card*/device/mem_info_vram_total"):  # AMD
+        try:
+            out.append({"name": "AMD graphics card", "gb": round(int(f.read_text()) / 1024 ** 3, 1)})
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def hardware() -> dict[str, Any]:
+    """{ram_gb, cards: [{name, gb}], room_gb, model, why}: the largest suggested model that fits with room for its context."""
+    import psutil
+    ram = round(psutil.virtual_memory().total / 1024 ** 3, 1)
+    cards = _cards_nvidia()
+    if not cards and os.name == "nt":
+        cards = _cards_windows()
+    elif not cards and sys.platform.startswith("linux"):
+        cards = _cards_linux()
+    apple = sys.platform == "darwin" and platform.machine() == "arm64"
+    room = ram * 0.7 if apple else max((c["gb"] for c in cards), default=0.0)
+    fits = [m for m in SUGGESTED if m[1] * 1.2 + 0.8 <= room]
+    if fits:
+        return {"ram_gb": ram, "cards": cards, "room_gb": room, "model": fits[0][0], "why": "fits into the memory of the graphics card"}
+    return {"ram_gb": ram, "cards": cards, "room_gb": room, "model": SUGGESTED[-1][0] if ram >= 7 else "",
+            "why": "has to run on the processor here, which is slow. A stronger computer of yours or a service on the internet writes courses much faster"}
+
+
+# ─── Where models are ─────────────────────────────────────────────────────────
+
+def _own_address() -> str:
+    """This computer's address in the home network ("" without one). Nothing is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+        except OSError:
+            return ""
+
+
+def find_in_network(wait: float = 0.6) -> list[dict]:
+    """[{service, url, models}] for this computer and its neighbours (the last number of the address varied, home networks only)."""
+    import ipaddress
+    own, hosts = _own_address(), ["localhost"]
+    if own and ipaddress.ip_address(own).is_private and not own.startswith("127."):
+        near = own.rsplit(".", 1)[0]
+        hosts += [f"{near}.{i}" for i in range(1, 255) if f"{near}.{i}" != own]
+
+    def look(at: tuple[str, int]) -> dict | None:
+        try:
+            socket.create_connection(at, timeout=wait).close()
+        except OSError:
+            return None
+        url, service = f"http://{at[0]}:{at[1]}", PORTS[at[1]]
+        have, _ = models(service, url=url)
+        return {"service": service, "url": url, "models": have} if have else None
+
+    with ThreadPoolExecutor(64) as pool:
+        return [f for f in pool.map(look, [(h, p) for h in hosts for p in PORTS]) if f]
+
+
+def address(service: str, url: str = "") -> str:
+    """What a person typed as an address, made whole: "192.168.1.50" is http://192.168.1.50:11434 for Ollama."""
+    url = url.strip().rstrip("/")
+    if not url:
+        base = PROVIDER_CATALOGUE[service]["base_url"]
+        return base.removesuffix("/v1") if service in LOCAL else base
+    if service in LOCAL:
+        url = url.removesuffix("/v1")
+        url = url if "://" in url else "http://" + url
+        if ":" not in url.split("://", 1)[1]:
+            url += f":{next(p for p, s in PORTS.items() if s == service)}"
+    return url
+
+
+def models(service: str, key: str = "", url: str = "") -> tuple[list[dict], str]:
+    """([{name, gb}], what went wrong) for the models a service has now. Models that cannot hold a conversation are left out."""
+    base = address(service, url)
     try:
-        resp = requests.get(url.rstrip("/").replace("/v1", "") + "/", timeout=3)
-        return resp.status_code < 500
-    except Exception:
-        return False
+        if service == "ollama":
+            r = requests.get(base + "/api/tags", timeout=6)
+            r.raise_for_status()
+            have = [{"name": m["name"], "gb": round(m.get("size", 0) / 1e9, 1)} for m in r.json().get("models", [])]
+        else:
+            key = key or stored(service)["key"]
+            head = {"x-api-key": key, "anthropic-version": "2023-06-01"} if service == "anthropic" else {"Authorization": f"Bearer {key or 'none'}"}
+            r = requests.get(base + ("/v1" if service in (*LOCAL, "anthropic") else "") + "/models", headers=head, timeout=12)
+            if r.status_code in (401, 403):
+                return [], "The service does not accept this key."
+            r.raise_for_status()
+            d = r.json()
+            have = [{"name": str(m.get("id")), "gb": 0.0} for m in (d.get("data", []) if isinstance(d, dict) else d) if m.get("id")]
+    except (requests.RequestException, ValueError, KeyError, AttributeError, TypeError):
+        return [], f"Nothing answers at {base}."
+    no = ("embed", "whisper", "tts", "guard", "moderation", "dall-e", "image", "transcribe", "realtime", "rerank", "bge-", "sora")
+    return sorted((m for m in have if not any(n in m["name"].lower() for n in no)), key=lambda m: m["name"].lower()), ""
 
 
-def ping_local_health(url: str) -> dict | None:
-    """Ping a local model endpoint and report simple status/latency."""
-    import requests
+# ─── Choosing ─────────────────────────────────────────────────────────────────
 
+def stored(service: str) -> dict[str, str]:
+    """What is remembered for a service: {key, model, url}."""
+    now = get_setting("llm_provider", "ollama") == service
+    return {k: get_setting(f"llm_{n}" if now else f"llm_{n}__{service}", "") for k, n in (("key", "api_key"), ("model", "model"), ("url", "base_url"))}
+
+
+def use(service: str, model: str, key: str = "", url: str = "") -> None:
+    """Work with this model from now on. The one used until now is remembered with its own key and address, so that a key is
+    never sent to another service."""
+    if service not in PROVIDER_CATALOGUE:
+        raise ValueError(RETIRED.get(service, f"there is no service called {service}"))
+    before = get_setting("llm_provider", "ollama")
+    if not key and service not in LOCAL:
+        key = stored(service)["key"]
+    if before != service:
+        for name in ("api_key", "model", "base_url"):
+            set_setting(f"llm_{name}__{before}", get_setting(f"llm_{name}", ""))
+    set_setting("llm_provider", service)
+    set_setting("llm_model", model)
+    set_setting("llm_api_key", key or PROVIDER_CATALOGUE[service]["default_api_key"] or "")
+    set_setting("llm_base_url", address(service, url) + "/v1" if service in LOCAL else "")
+    set_setting("course_tokens_per_s", "0")  # the speed of the old one says nothing about this one
+
+
+def forget_key(service: str) -> None:
+    set_setting(f"llm_api_key__{service}", "")
+    if get_setting("llm_provider", "ollama") == service:
+        set_setting("llm_api_key", "")
+
+
+def first_choice() -> str:
+    """On a new installation: take a model that is already there, so that everything works without a visit to this page.
+    Only while nobody has chosen; the first settings name a model that is hardly ever installed."""
+    if get_setting("llm_provider", "ollama") != "ollama" or get_setting("llm_model", "") not in ("", "llama3"):
+        return ""
+    url = get_setting("llm_base_url", "")
+    have, _ = models("ollama", url=url)
+    if not have or any(m["name"].split(":")[0] == "llama3" for m in have):
+        return ""
+    room = hardware()["room_gb"]
+    fits = [m for m in have if m["gb"] * 1.2 + 0.8 <= room and "cod" not in m["name"]]
+    best = max(fits, key=lambda m: m["gb"]) if fits else min(have, key=lambda m: m["gb"])
+    use("ollama", best["name"], url=url)
+    return best["name"]
+
+
+# ─── Does it work, and how fast ───────────────────────────────────────────────
+
+def placement(url: str, model: str) -> float | None:
+    """How much of a loaded Ollama model lies in the memory of the graphics card: 1.0 is all of it."""
     try:
-        start = time.time()
-        resp = requests.get(url.rstrip("/").replace("/v1", "") + "/", timeout=3)
-        ms = round((time.time() - start) * 1000)
-        if resp.status_code < 500:
-            return {"status": "online", "latency_ms": ms}
-    except Exception:
+        for m in requests.get(address("ollama", url) + "/api/ps", timeout=5).json().get("models", []):
+            if m.get("name") in (model, f"{model}:latest"):
+                return round(m.get("size_vram", 0) / max(1, m.get("size", 1)), 2)
+    except (requests.RequestException, ValueError, AttributeError):
         pass
     return None
 
 
-OLLAMA_CATALOG = {
-    "Tiny (1-3B) - 4 GB RAM": [
-        "llama3.2:1b", "qwen3:0.6b", "qwen3:1.7b", "qwen2.5:0.5b",
-        "qwen2.5:1.5b", "qwen2.5-coder:0.5b", "qwen2.5-coder:1.5b",
-        "gemma3:1b", "deepseek-r1:1.5b", "phi3:mini", "tinyllama",
-        "smollm2:135m", "smollm2:360m", "smollm2:1.7b",
-    ],
-    "Small (7-8B) - 8 GB RAM": [
-        "llama3.2", "llama3.1:8b", "llama3:8b", "qwen3:8b",
-        "qwen2.5:7b", "qwen2.5-coder:7b", "mistral:7b",
-        "gemma3:4b", "gemma2:9b", "deepseek-r1:7b", "deepseek-r1:8b",
-        "phi4:14b", "codellama:7b", "starcoder2:7b",
-        "dolphin-mistral", "neural-chat", "starling-lm",
-        "nous-hermes2", "orca-mini", "stable-code",
-        "nomic-embed-text", "mxbai-embed-large",
-    ],
-    "Medium (13-14B) - 16 GB RAM": [
-        "qwen3:14b", "qwen2.5:14b", "qwen2.5-coder:14b",
-        "gemma3:12b", "deepseek-r1:14b", "codellama:13b",
-        "llava:13b", "wizard-math:13b", "vicuna:13b",
-        "starcoder2:15b",
-    ],
-    "Large (27-34B) - 32 GB RAM": [
-        "qwen3:30b", "qwen3:32b", "qwen2.5:32b",
-        "qwen2.5-coder:32b", "gemma3:27b", "gemma2:27b",
-        "deepseek-r1:32b", "codellama:34b",
-        "command-r:35b", "llava:34b", "yi:34b",
-    ],
-    "XL (70B+) - 64 GB RAM": [
-        "llama3.1:70b", "llama3:70b", "qwen3:235b",
-        "qwen2.5:72b", "deepseek-r1:70b", "deepseek-r1:671b",
-        "codellama:70b", "command-r-plus",
-    ],
-}
+def measure() -> dict[str, Any]:
+    """{ok, answer, tokens_per_s, on_card, note} or {ok: False, error} for the chosen model."""
+    from llm.providers import ModelError, cfg_from_settings, complete_text
+    cfg = cfg_from_settings()
+    try:
+        complete_text(cfg, "You are a teacher.", "Say hello in one short sentence.", 40)  # loads the model: that is not its speed
+        t = time.time()
+        text = complete_text(cfg, "You are a teacher.", "Explain in about 120 words why the sky is blue.", 400).strip()
+        spent = max(0.05, time.time() - t)
+    except (ModelError, ValueError) as err:
+        said = str(err)
+        return {"ok": False, "error": said.split(") ", 1)[-1] if said.startswith("(") else said}
+    if not text:
+        return {"ok": False, "error": "The model answered with nothing."}
+    speed = round(len(text) / 4 / spent, 1)
+    set_setting("course_tokens_per_s", str(speed))
+    share, note = placement(cfg.base_url, cfg.model) if cfg.provider == "ollama" else None, ""
+    if share is not None and share < 0.95:
+        note = (f"Only {share:.0%} of the model fits on the graphics card, the rest runs on the processor. A smaller model would be much faster."
+                if share > 0.02 else "The model runs on the processor. A smaller model, or a computer with a graphics card, would be much faster.")
+    elif share and speed < 12:
+        note = "Slow for a model that is on a graphics card. If the computer has two cards, Ollama may have taken the weaker one: restarting Ollama there usually helps."
+    return {"ok": True, "answer": text, "tokens_per_s": speed, "on_card": share, "note": note}
 
 
-CLOUD_PROVIDERS = {
-    "Groq (Free Tier, Very Fast)": {
-        "key": "groq",
-        "url": "https://api.groq.com/openai/v1",
-        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"],
-        "signup": "console.groq.com",
-        "signup_url": "https://console.groq.com/keys",
-        "key_prefix": "gsk_",
-        "cost": "FREE tier - generous rate limits, no payment required",
-        "setup": [
-            "Go to console.groq.com and create an account (Google or GitHub login works)",
-            "Navigate to API Keys in the left sidebar",
-            "Click 'Create API Key' and copy the key",
-            "Paste the key below",
-        ],
-        "notes": "Groq uses custom LPU hardware for extremely fast inference (~500 tokens/sec). Free tier includes ~500K tokens/day. Best choice for getting started with zero cost.",
-    },
-    "GitHub Models (Free with GitHub Account)": {
-        "key": "github",
-        "url": "https://models.inference.ai.azure.com",
-        "models": ["gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "o4-mini", "o3-mini", "Meta-Llama-3.1-405B-Instruct", "Meta-Llama-3.1-70B-Instruct", "Mistral-large-2411", "Phi-4", "DeepSeek-R1"],
-        "signup": "github.com/settings/tokens",
-        "signup_url": "https://github.com/settings/tokens",
-        "key_prefix": "ghp_",
-        "cost": "FREE during preview - uses your GitHub Personal Access Token",
-        "setup": [
-            "Log into GitHub",
-            "Go to Settings > Developer settings > Personal access tokens > Tokens (classic)",
-            "Click 'Generate new token (classic)'",
-            "No special scopes needed - just give it a name and generate",
-            "Copy the token (starts with ghp_) and paste below",
-        ],
-        "notes": "GitHub Models gives free access to GPT-4o, Llama, Mistral, and more. Rate limits apply per model. Great if you already have a GitHub account.",
-    },
-    "OpenAI (GPT-4o, Best Quality)": {
-        "key": "openai",
-        "url": "https://api.openai.com/v1",
-        "models": ["gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-4o-mini", "o3-mini"],
-        "signup": "platform.openai.com",
-        "signup_url": "https://platform.openai.com/api-keys",
-        "key_prefix": "sk-",
-        "cost": "PAID - gpt-4o: ~$2.50 input / $10 output per 1M tokens; gpt-4o-mini: ~$0.15 / $0.60",
-        "setup": [
-            "Go to platform.openai.com and create an account",
-            "Navigate to API Keys section",
-            "Click 'Create new secret key' and copy it",
-            "IMPORTANT: Add a payment method under Billing (required before API works)",
-            "Paste the API key below",
-        ],
-        "notes": "OpenAI provides the highest quality models. gpt-4o-mini is an excellent balance of quality and cost for academic use. Tier 1 rate limits: 500 RPM, 30K TPM.",
-    },
-    "Anthropic Claude (200K Context)": {
-        "key": "anthropic",
-        "url": "https://api.anthropic.com",
-        "models": ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022", "claude-3-5-sonnet-20241022"],
-        "signup": "console.anthropic.com",
-        "signup_url": "https://console.anthropic.com/settings/keys",
-        "key_prefix": "sk-ant-",
-        "cost": "PAID - Sonnet: ~$3/$15 per 1M tokens; Haiku: ~$0.25/$1.25",
-        "setup": [
-            "Go to console.anthropic.com and create an account",
-            "Navigate to API Keys",
-            "Click 'Create Key' and copy it",
-            "Add billing (prepaid credits or credit card)",
-            "Paste the API key below",
-        ],
-        "notes": "Claude models have a 200K token context window - excellent for processing long documents and complex conversations. Uses its own SDK (handled internally).",
-    },
-    "Mistral AI (Free Experiment Tier)": {
-        "key": "mistral",
-        "url": "https://api.mistral.ai/v1",
-        "models": ["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
-        "signup": "console.mistral.ai",
-        "signup_url": "https://console.mistral.ai/api-keys",
-        "key_prefix": "",
-        "cost": "FREE experiment tier; Scale tier: Small ~$0.1/$0.3, Large ~$2/$6 per 1M tokens",
-        "setup": [
-            "Go to console.mistral.ai and create an account",
-            "Select the Experiment plan (free) or Scale plan (pay-as-you-go)",
-            "Navigate to API Keys and create a new key",
-            "Copy the key and paste below",
-        ],
-        "notes": "Mistral models are strong at reasoning and multilingual tasks. Codestral is specialized for code generation. 32K-128K context windows.",
-    },
-    "Together AI (Free $5 Credit)": {
-        "key": "together",
-        "url": "https://api.together.xyz/v1",
-        "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "meta-llama/Llama-3.1-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"],
-        "signup": "api.together.xyz",
-        "signup_url": "https://api.together.xyz/settings/api-keys",
-        "key_prefix": "",
-        "cost": "FREE $5 credit on signup; then pay-as-you-go (Llama 8B: ~$0.18/1M tokens)",
-        "setup": [
-            "Go to api.together.xyz and create an account",
-            "Your API key is visible on the dashboard after signup",
-            "Copy the key and paste below",
-        ],
-        "notes": "Together AI runs open-source models on fast GPU clusters. Great for testing many different open models. $5 free credit goes a long way.",
-    },
-    "HuggingFace Inference (Free Tier)": {
-        "key": "huggingface",
-        "url": "https://api-inference.huggingface.co/v1",
-        "models": ["meta-llama/Llama-3.3-70B-Instruct", "meta-llama/Llama-3.1-8B-Instruct", "Qwen/Qwen2.5-72B-Instruct", "mistralai/Mistral-7B-Instruct-v0.3"],
-        "signup": "huggingface.co/settings/tokens",
-        "signup_url": "https://huggingface.co/settings/tokens",
-        "key_prefix": "hf_",
-        "cost": "FREE tier for Inference API (rate-limited); Pro for dedicated endpoints",
-        "setup": [
-            "Go to huggingface.co and create an account",
-            "Navigate to Settings > Access Tokens",
-            "Create a new token with read permissions",
-            "Copy the token (starts with hf_) and paste below",
-        ],
-        "notes": "HuggingFace hosts thousands of models. The free Inference API has cold-start delays (30-60s on first request). Best for experimentation.",
-    },
-}
+def pull(model: str, url: str = "") -> Iterator[tuple[str, float]]:
+    """Load a model with Ollama: (what is happening, how far 0..1). Raises RuntimeError when it fails."""
+    last = ""
+    try:
+        with requests.post(address("ollama", url) + "/api/pull", json={"name": model}, timeout=(10, 600), stream=True) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                d = json.loads(line) if line else {}
+                if d.get("error"):
+                    raise RuntimeError(d["error"])
+                last = d.get("status", last)
+                done, total = d.get("completed", 0), d.get("total", 0)
+                yield (f"{done / 1e9:.1f} of {total / 1e9:.1f} GB" if total else last), (done / total if total else 0.0)
+    except (requests.RequestException, ValueError) as err:
+        raise RuntimeError(f"The download stopped ({type(err).__name__}). Starting it again continues where it was.") from err
+    if last != "success":
+        raise RuntimeError("The download stopped before it was finished. Starting it again continues where it was.")

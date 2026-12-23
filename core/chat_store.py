@@ -26,7 +26,9 @@ import os
 import time
 from pathlib import Path
 
-CHAT_DIR = Path(__file__).resolve().parent.parent / "data" / "chats"
+from core.paths import DATA
+
+CHAT_DIR = DATA / "chats"
 
 
 def _session_dir(session_id: str) -> Path:
