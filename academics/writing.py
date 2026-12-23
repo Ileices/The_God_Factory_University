@@ -487,8 +487,10 @@ class Writer:
         r = self.ask_json(TEACHER, q, schemas.REVIEW, "check", 1400)
         lec["teaches"] = [str(x).strip() for x in r.get("teaches") or [] if load.words(x) > 4]
         by: dict[int, list[str]] = {}
-        for x in [{"what": a, "where": ""} for a in asked] + [y for y in r.get("problems") or [] if isinstance(y, dict) and y.get("what")]:
-            by.setdefault(self._where(lec, f"{x.get('where', '')}", str(x["what"])), []).append(str(x["what"])[:300])
+        for x in [{"what": a, "where": "", "asked": True} for a in asked] + [y for y in r.get("problems") or [] if isinstance(y, dict) and y.get("what")]:
+            at = self._where(lec, f"{x.get('where', '')}", str(x["what"]), bool(x.get("asked")))
+            if at is not None:  # a complaint that fits no section would only spoil a good one
+                by.setdefault(at, []).append(str(x["what"])[:300])
         for i, faults in list(by.items())[:3]:
             s = lec["sections"][i]
             s["text"] = self._section(course, m, lec, i, fault="; ".join(faults))
@@ -499,13 +501,28 @@ class Writer:
         _join(lec)
 
     @staticmethod
-    def _where(lec: dict, heading: str, what: str) -> int:
-        secs = lec["sections"]
-        h = heading.strip().lower()
-        for i, s in enumerate(secs):
-            if h and (h in s["heading"].lower() or s["heading"].lower() in h):
-                return i
-        return max(range(len(secs)), key=lambda i: audit.coverage(what, secs[i]["heading"] + " " + secs[i].get("teaches", "")))
+    def _where(lec: dict, heading: str, what: str, sure: bool = False) -> int | None:
+        """The section a complaint is about: the one it names, the one it quotes, the place it says, or the one that talks
+        about the same. None when no section fits it; sure: the student asked for it, so it gets the best place there is."""
+        secs, h = lec["sections"], heading.strip().lower()
+        names = [s["heading"].strip().lower() for s in secs]
+        if h in names:
+            return names.index(h)
+        near = [i for i, n in enumerate(names) if h and n and (h in n or n in h)]
+        if near:
+            return max(near, key=lambda i: len(names[i]))
+        for quote in re.findall(r"[\"\u201c`]([^\"\u201d`]{6,160})[\"\u201d`]", what):
+            for i, s in enumerate(secs):
+                if quote.lower() in str(s.get("text") or "").lower():
+                    return i
+        place = f"{h} {what.lower()}"
+        if re.search(r"\b(?:end|last (?:part|section|paragraph)|close) of (?:the|this) (?:lecture|text|lesson)\b", place):
+            return len(secs) - 1
+        if re.search(r"\b(?:beginning|start|opening) of (?:the|this) (?:lecture|text|lesson)\b", place):
+            return 0
+        fit = [audit.coverage(what, f"{s['heading']} {s.get('teaches', '')} {s.get('text') or ''}") for s in secs]
+        best = max(range(len(secs)), key=fit.__getitem__)
+        return best if sure or fit[best] >= 0.5 else None
 
     def _video(self, course: dict, m: dict, lec: dict) -> None:
         p, wpm = course["load"]["lecture"], course["load"].get("wpm", load.SPEAK_WPM)

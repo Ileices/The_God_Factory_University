@@ -250,3 +250,15 @@ def test_a_field_at_its_limit_ends_with_a_whole_sentence():
             yield from limits(x["items"], path)
     free = {p.split(".")[-1] for sc in (schemas.scenes(2, 3), schemas.outline({"modules": 2}), schemas.practice(2, 1), schemas.quiz(3), schemas.HOMEWORK, schemas.TERMS, schemas.FORM_FILL) for p in limits(sc)}
     assert free == {"task", "solution", "do", "with", "starter"}, free  # only what a student reads at length may be long
+
+
+def test_a_complaint_changes_only_the_section_it_is_about():
+    from academics.writing import Writer
+    lec = {"sections": [{"heading": "Introduction", "teaches": "why decisions matter", "text": "We decide every day."},
+                        {"heading": "The if statement", "teaches": "if runs a block when a condition is true", "text": "The condition number > 10 is true for 15."},
+                        {"heading": "References", "teaches": "", "text": "Some books."}]}
+    assert Writer._where(lec, "the if statement", "wrong") == 1
+    assert Writer._where(lec, "", "It says \"number > 10 is true for 15\" but shows 5") == 1
+    assert Writer._where(lec, "", "The reference to specific books at the end of the lecture is not necessary") == 2
+    assert Writer._where(lec, "", "Thermodynamics of ovens remains entirely unexplored here") is None  # nothing is spoiled for it
+    assert Writer._where(lec, "", "Thermodynamics of ovens", sure=True) in (0, 1, 2)  # the student's own wish always finds a place
